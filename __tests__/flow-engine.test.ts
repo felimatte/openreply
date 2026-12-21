@@ -303,7 +303,7 @@ describe("persistent flow executor", () => {
 
     expect(fixtures.follow).toHaveBeenCalledTimes(1);
     expect(fixtures.sendText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      text: "Como va? Ahi te mando\n\nRespondé Mandámelo para continuar.", commentId: "comment", initialButtonsAllowed: false,
+      text: "Como va? Ahi te mando", commentId: "comment", initialButtonsAllowed: false,
       buttons: undefined, quickReplies: undefined,
     }));
     expect(fixtures.sendMedia).not.toHaveBeenCalled();
@@ -326,7 +326,7 @@ describe("persistent flow executor", () => {
     await executeFlowRun(id);
 
     expect(fixtures.follow).not.toHaveBeenCalled();
-    expect(fixtures.sendText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ initialButtonsAllowed: false, buttons: undefined, text: "Como va? Ahi te mando\n\nRespondé Mandámelo para continuar." }));
+    expect(fixtures.sendText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ initialButtonsAllowed: false, buttons: undefined, text: "Como va? Ahi te mando" }));
     expect(fixtures.runs[0]).toMatchObject({ status: "WAITING", waitType: "INTERACTION" });
   });
 
@@ -344,11 +344,11 @@ describe("persistent flow executor", () => {
     expect(fixtures.runs[0]).toMatchObject({ status: "WAITING", waitType: "INTERACTION", context: expect.objectContaining({ initialSent: true }) });
   });
 
-  it("rejects an oversized text alternative before claiming the comment's private reply", async () => {
+  it("rejects an oversized opening before claiming the comment's private reply", async () => {
     const graph = definitionWithOpeningButton();
     const opening = graph.nodes.find((item) => item.id === "opening");
     if (opening?.type !== "message") throw new Error("Missing opening fixture");
-    opening.data.blocks = [{ type: "text", text: "🙂".repeat(250) }];
+    opening.data.blocks = [{ type: "text", text: "🙂".repeat(251) }];
     fixtures.follow.mockResolvedValue(false);
     const id = await start(graph);
     await executeFlowRun(id);
@@ -573,6 +573,10 @@ describe("flow runtime validation", () => {
     expect(parseFlowAnswer("phone", "+54 9 11 2345 6789")).toEqual({ ok: true, value: "+5491123456789" });
     expect(parseFlowAnswer("number", "20,5")).toEqual({ ok: true, value: "20.5" }); expect(parseFlowAnswer("number", "20 pesos").ok).toBe(false);
     expect(parseFlowAnswer("choice", "otro", [{ label: "Curso" }]).ok).toBe(false);
+  });
+  it("keeps only the name for a name field and the whole text for any other", () => {
+    expect(parseFlowAnswer("text", "Mi nombre es Felipe Matteucci", [], "nombre")).toEqual({ ok: true, value: "Felipe Matteucci" });
+    expect(parseFlowAnswer("text", "Soy de Pilar", [], "barrio")).toEqual({ ok: true, value: "Soy de Pilar" });
   });
   it("uses event time, clamps future values and respects a strict 24-hour window", () => {
     expect(incomingEventTime(now.getTime() / 1000)).toBe(now.getTime()); expect(incomingEventTime(now.getTime() + 1000)).toBe(now.getTime());

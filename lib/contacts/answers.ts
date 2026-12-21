@@ -55,6 +55,37 @@ export function parseTextAnswer(text: string): ParsedAnswer {
   return { ok: true, value: value.slice(0, MAX_TEXT_ANSWER_LENGTH) };
 }
 
+// Asked for their name in a chat, people answer with a sentence: "Hola, soy
+// Ana", "yo me llamo Ana Pérez", "Mi nombre completo es Ana Pérez, gracias".
+const NAME_GREETING = /^(?:hola|buenas(?:\s+(?:tardes|noches))?|buen\s+d[ií]a|buenos\s+d[ií]as)(?=[\s,.!¡:;-]|$)[\s,.!¡:;-]*/iu;
+const NAME_INTRO = /^(?:yo\s+)?(?:me\s+llamo|soy|mi\s+nombre(?:\s+(?:completo|y\s+apellido))?\s+es|nombre(?:\s+(?:completo|y\s+apellido))?\s*:)(?=[\s,:;-]|$)[\s,:;-]*/iu;
+const NAME_THANKS = /[\s,.;-]+(?:muchas\s+)?gracias[\s!.]*$/iu;
+const NAME_EDGES = /^[\s\p{P}\p{Extended_Pictographic}]+|[\s\p{P}\p{Extended_Pictographic}]+$/gu;
+
+/**
+ * A name answer without the sentence around it. When nothing is left after
+ * taking out the greeting and the introduction, the answer is kept as typed.
+ */
+export function parseNameAnswer(text: string): ParsedAnswer {
+  const answer = parseTextAnswer(text);
+  if (!answer.ok) return answer;
+  const name = answer.value
+    .replace(NAME_GREETING, "")
+    .replace(NAME_INTRO, "")
+    .replace(NAME_THANKS, "")
+    .replace(NAME_EDGES, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return name ? { ok: true, value: name } : answer;
+}
+
+const NAME_FIELD_KEYS = new Set(["nombre", "nombres", "nombre_completo", "nombre_y_apellido", "name", "full_name", "fullname", "first_name", "firstname"]);
+
+/** Fields whose answers are read as a person's name. */
+export function isNameFieldKey(key?: string): boolean {
+  return !!key && NAME_FIELD_KEYS.has(key.toLowerCase());
+}
+
 export function parseAnswer(type: ContactDataType, text: string): ParsedAnswer {
   if (type === "EMAIL") return parseEmail(text);
   if (type === "PHONE") return parsePhone(text);

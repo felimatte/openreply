@@ -268,10 +268,10 @@ async function sendMessageNode(run: LoadedRun, node: Extract<FlowNode, { type: "
   for (let i = 0; i < data.blocks.length; i++) {
     const block = data.blocks[i];
     const renderedText = block.type === "text" ? renderFlowText(block.text, values) : undefined;
-    const text = openingButton && openingMode === "text" ? openingFallbackText(renderedText!, openingButton.label) : renderedText;
+    const text = openingButton && openingMode === "text" ? openingFallbackText(renderedText!) : renderedText;
     const visibleButtons = !initial || openingMode === "button" ? buttons : [];
     if (openingButton && !openingAlreadySent && (!text?.trim() || Buffer.byteLength(text) > 1000 || (openingMode === "button" && text.length > 640))) {
-      throw new Error("La apertura supera el límite permitido por Instagram, incluida su alternativa de respuesta escrita.");
+      throw new Error("La apertura supera el límite permitido por Instagram.");
     }
     const context = await createInstagramContext(run.instagramAccount, `flow:${step.id}:${i}`);
     await effect(run, step, `block.${i}`, () => block.type === "text"
@@ -543,7 +543,7 @@ async function handleInbound(input: Inbound): Promise<boolean> {
           if (reference && reference.buttonId !== "skip" && option === undefined) return true;
           if (option !== undefined) answer = option;
           const skip = reference?.buttonId === "skip" || ["omitir", "skip"].includes(answer.trim().toLowerCase());
-          const parsed = parseFlowAnswer(node.data.inputType, answer, node.data.options?.map((label) => ({ label })));
+          const parsed = parseFlowAnswer(node.data.inputType, answer, node.data.options?.map((label) => ({ label })), node.data.fieldKey);
           if (skip || parsed.ok) {
             if (parsed.ok && !skip) savedAnswer = { key: node.data.fieldKey, value: parsed.value };
             nextId = targetFor(definition, node.id, skip ? "skip" : "answered"); status = nextId ? "RUNNING" : "COMPLETED";

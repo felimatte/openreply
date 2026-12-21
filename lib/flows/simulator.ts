@@ -16,7 +16,7 @@ export function simulationRuleMatches(rule: FlowConditionRule, fields: Record<st
   return compareFlowValue(actual, rule.operator, rule.value);
 }
 export function validSimulationInput(data: FlowInputData, text: string): boolean {
-  return parseFlowAnswer(data.inputType, text, data.options?.map((label) => ({ label })) || []).ok;
+  return parseFlowAnswer(data.inputType, text, data.options?.map((label) => ({ label })) || [], data.fieldKey).ok;
 }
 function add(state: SimulationState, kind: SimulationEvent["kind"], text: string, nodeId?: string, media?: SimulationEvent["media"]) {
   state.events.push({ id: state.events.length + 1, kind, text, nodeId, media });
@@ -43,12 +43,12 @@ export function advanceSimulation(definition: FlowDefinition, previous: Simulati
         const visibleButtons = textOpening ? [] : [...node.data.buttons, ...(node.data.quickReplies || [])];
         for (const block of node.data.blocks) {
           const text = block.type === "text" ? personalize(block.text, state.fields) : block.name || block.type;
-          add(state, "bot", textOpening && block.type === "text" ? openingFallbackText(text, openingButton.label) : text, node.id, block.type === "text" ? undefined : block);
+          add(state, "bot", textOpening && block.type === "text" ? openingFallbackText(text) : text, node.id, block.type === "text" ? undefined : block);
         }
         if (state.events.at(-1)) state.events.at(-1)!.buttons = visibleButtons;
         if (!state.hasSentOpening) {
           state.hasSentOpening = true; state.waiting = "message";
-          if (textOpening) add(state, "action", "Instagram no confirmó que la persona siga la cuenta. La apertura usa una respuesta escrita para continuar.", node.id);
+          if (textOpening) add(state, "action", "Instagram no confirmó que la persona siga la cuenta. La apertura va sin el botón: una respuesta escrita sigue el mismo camino.", node.id);
           add(state, "action", visibleButtons.some((button) => button.kind === "continue") ? "Esperando un clic o una respuesta para habilitar la conversación." : "Esperando una respuesta para habilitar la conversación.", node.id);
         }
         else if ([...node.data.buttons, ...(node.data.quickReplies || [])].some((button) => button.kind === "continue")) state.waiting = "message";
@@ -92,7 +92,7 @@ export function respondSimulation(definition: FlowDefinition, previous: Simulati
     if (skipped || response.handle === "timeout") { add(state, "action", skipped ? "Dato omitido." : "Tiempo de respuesta agotado.", node.id); state.waiting = null; next(definition, state, node, skipped ? "skip" : "timeout"); }
     else {
       const text = response.text || ""; add(state, "user", text, node.id); state.windowMinutesRemaining = 1440;
-      const answer = parseFlowAnswer(node.data.inputType, text, node.data.options?.map((label) => ({ label })) || []);
+      const answer = parseFlowAnswer(node.data.inputType, text, node.data.options?.map((label) => ({ label })) || [], node.data.fieldKey);
       if (!answer.ok) { state.attempts++; if (state.attempts >= node.data.maxAttempts) { add(state, "action", "Se alcanzó el límite de intentos.", node.id); state.waiting = null; next(definition, state, node, "skip"); } else add(state, "bot", personalize(node.data.retryMessage || "Revisá el dato e intentá de nuevo.", state.fields), node.id); }
       else { state.fields[node.data.fieldKey] = answer.value; state.fields.last_input = text.trim(); state.waiting = null; next(definition, state, node, "answered"); }
     }
