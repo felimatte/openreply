@@ -33,12 +33,15 @@ the server holds only `ZERNIO_API_KEY` and the bridge token (see `.env.example`)
 - `GET /social/accounts/{accountId}/creator-info` reports the options of the client's
   TikTok account. MUSA collects the selected options and consent for the actual
   video and caption before scheduling.
-- `PUT /social/publications/{uuid}` submits one due video, bound to the connection,
-  account, identity and platform. If any of them changed since MUSA pinned it, the
-  receipt fails with `RECONNECT_REQUIRED` and nothing is sent. Replay the exact
-  request with the same UUID while it is processing. The provider receives a Reel
-  for Facebook and a direct video for TikTok. It fetches the video from the HTTPS
-  URL in the request.
+- `PUT /social/publications/{uuid}` submits one due publication, bound to the
+  connection, account, identity and platform. If any of them changed since MUSA
+  pinned it, the receipt fails with `RECONNECT_REQUIRED` and nothing is sent.
+  Replay the exact request with the same UUID while it is processing. `format` and
+  `mediaItems` take the values of the Instagram endpoint, within what each network
+  accepts: Facebook takes a `reel` (one video), an `image`, a `carousel` (2 to 10
+  photos, no videos) or a `story` (one photo or video, with an empty caption);
+  TikTok takes a `reel`, sent as a direct video. The provider fetches the files
+  from the HTTPS URLs in the request.
 - `GET /social/publications/{uuid}` reads a receipt saved for the same business and
   can reconcile a known Zernio post. The request never creates a post. The receipt
   becomes published once the provider confirms the native media ID.

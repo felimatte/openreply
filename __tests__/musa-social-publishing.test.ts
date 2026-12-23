@@ -28,13 +28,14 @@ const route = { params: Promise.resolve({ publicationId }) };
 const outgoing = vi.fn<typeof fetch>();
 const facebookPayload = {
   connectionId: profileId, platform: "facebook", accountId: facebookId, identity: pageId, caption: "",
-  videoUrl: "https://media.example.test/clip.mp4?signature=fixture",
+  format: "reel", mediaItems: [{ type: "video", url: "https://media.example.test/clip.mp4?signature=fixture" }],
   scheduledFor: new Date(Date.now() - 60_000).toISOString(),
 };
 const tikTokPayload = { ...facebookPayload, platform: "tiktok", accountId: tiktokId, identity: tiktokUser, tiktok: {
   privacyLevel: "PUBLIC_TO_EVERYONE", allowComment: false, allowDuet: false, allowStitch: false,
   contentPreviewConfirmed: true, expressConsentGiven: true, commercialContentType: "none",
 } };
+const photo = (name: string) => ({ type: "image", url: `https://media.example.test/${name}.jpg` });
 const facebookAccount = { _id: facebookId, platform: "facebook", profileId: { _id: profileId }, username: "fb-user", isActive: true };
 const tiktokAccount = { _id: tiktokId, platform: "tiktok", profileId, platformUserId: tiktokUser, username: "cocinando", isActive: true };
 const creator = {
@@ -287,6 +288,35 @@ describe("MUSA Facebook and TikTok publications", () => {
     expect(await published.json()).toEqual({ version: 1, publicationId, status: "published", mediaId: "facebook-post-id",
       permalink: "https://www.facebook.com/reel/123", errorCode: null, retryAfterSeconds: null });
     expect(upstreamPosts()).toHaveLength(1);
+  });
+
+  it.each([
+    ["a photo", { format: "image", caption: "Una foto", mediaItems: [photo("one")] }, {}],
+    ["a carousel", { format: "carousel", caption: "Varias", mediaItems: [photo("one"), photo("two")] }, {}],
+    ["a photo story", { format: "story", mediaItems: [photo("one")] }, { contentType: "story" }],
+    ["a video story", { format: "story" }, { contentType: "story" }],
+  ])("publishes %s on the pinned Page, in order", async (_shape, content, contentType) => {
+    const payload = { ...facebookPayload, ...content };
+    expect((await PUT(request("PUT", payload), route)).status).toBe(200);
+    const [[, write]] = upstreamPosts();
+    const sent = JSON.parse(String(write?.body));
+    expect(sent.mediaItems).toEqual(payload.mediaItems);
+    expect(sent.content).toBe(payload.caption || undefined);
+    expect(sent.platforms).toEqual([{ platform: "facebook", accountId: facebookId,
+      platformSpecificData: { pageId, ...contentType } }]);
+  });
+
+  it.each([
+    ["TikTok photos", { ...tikTokPayload, format: "image", mediaItems: [photo("one")] }],
+    ["a TikTok story", { ...tikTokPayload, format: "story" }],
+    ["a carousel that mixes a video", { ...facebookPayload, format: "carousel", mediaItems: [photo("one"), ...facebookPayload.mediaItems] }],
+    ["a carousel of one photo", { ...facebookPayload, format: "carousel", mediaItems: [photo("one")] }],
+    ["more than ten photos", { ...facebookPayload, format: "carousel", mediaItems: Array.from({ length: 11 }, (_, i) => photo(String(i))) }],
+    ["a photo sent as a Reel", { ...facebookPayload, mediaItems: [photo("one")] }],
+    ["text on a story", { ...facebookPayload, format: "story", caption: "no se vería" }],
+  ])("rejects %s before calling the provider", async (_shape, payload) => {
+    expect((await PUT(request("PUT", payload), route)).status).toBe(400);
+    expect(outgoing).not.toHaveBeenCalled();
   });
 
   it("enforces TikTok consent and keeps waiting when the provider has yet to return a media ID", async () => {

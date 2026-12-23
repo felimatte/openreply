@@ -208,15 +208,20 @@ function readSocialPost(raw: unknown, target: SocialTarget, expectedPostId?: str
     permalink: match.platformPostUrl ?? null, isDraft: match.platformSpecificData?.isDraft === true };
 }
 
+/** Facebook takes a photo or a carousel as a feed post, which is the one without a content type. */
+function facebookTarget({ format, identity }: SocialPublicationInput) {
+  return { pageId: identity, ...(format === "reel" || format === "story" ? { contentType: format } : {}) };
+}
+
 export async function createSocialPost(caller: SocialCaller, input: SocialPublicationInput, publicationId: string, scheduledAt: Date) {
   const settings = input.platform === "tiktok" ? input.tiktok : null;
   const raw = await zernio(caller, "/posts", {
     method: "POST", idempotencyKey: publicationId, body: {
       ...(input.caption.length ? { content: input.caption } : {}),
-      mediaItems: [{ type: "video", url: input.videoUrl }],
+      mediaItems: input.mediaItems,
       scheduledFor: scheduledAt.toISOString(), timezone: "UTC",
       platforms: [{ platform: input.platform, accountId: input.accountId,
-        ...(input.platform === "facebook" ? { platformSpecificData: { contentType: "reel", pageId: input.identity } } : {}) }],
+        ...(input.platform === "facebook" ? { platformSpecificData: facebookTarget(input) } : {}) }],
       ...(settings ? { tiktokSettings: {
         privacy_level: settings.privacyLevel, allow_comment: settings.allowComment,
         allow_duet: settings.allowDuet, allow_stitch: settings.allowStitch,

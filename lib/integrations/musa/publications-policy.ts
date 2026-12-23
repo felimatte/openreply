@@ -43,14 +43,14 @@ const legacyPublicationInputSchema = z.object({
 }).strict();
 export const MUSA_PUBLICATION_FORMATS = ["reel", "image", "carousel", "story"] as const;
 export type MusaPublicationFormat = typeof MUSA_PUBLICATION_FORMATS[number];
-const mediaItem = z.object({
+export const musaMediaItem = z.object({
   type: z.enum(["image", "video"]),
   url: z.string().max(2000).url().refine(publicHttps, "A public HTTPS media URL is required"),
 }).strict();
-export type MusaMediaItem = z.infer<typeof mediaItem>;
+export type MusaMediaItem = z.infer<typeof musaMediaItem>;
 const modernPublicationInputSchema = z.object({
   accountId: z.string().min(1).max(128), caption: z.string().max(2200),
-  format: z.enum(MUSA_PUBLICATION_FORMATS), mediaItems: z.array(mediaItem).min(1).max(10),
+  format: z.enum(MUSA_PUBLICATION_FORMATS), mediaItems: z.array(musaMediaItem).min(1).max(10),
   ...reelMediaOptions,
   campaignId: z.string().min(1).max(128).optional(),
   ...publicationOptions,

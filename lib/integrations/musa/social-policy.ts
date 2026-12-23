@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { MusaIntegrationError } from "./errors";
-import { musaPublicMediaUrl } from "./publications-policy";
+import { musaMediaItem, musaPublicMediaUrl } from "./publications-policy";
 
 export const socialId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const zernioId = z.string().regex(/^[0-9a-f]{24}$/);
@@ -14,12 +14,18 @@ const socialContent = {
   connectionId: zernioId,
   accountId: zernioId,
   caption: z.string().max(2200),
-  videoUrl: musaPublicMediaUrl,
   scheduledFor: z.iso.datetime({ offset: true }).transform(value => new Date(value).toISOString()),
 };
-export const socialPublicationInput = z.discriminatedUnion("platform", [
-  z.strictObject({ ...socialContent, platform: z.literal("facebook"), identity: facebookPageId }),
-  z.strictObject({ ...socialContent, platform: z.literal("tiktok"), identity: socialId, tiktok: z.strictObject({
+const photo = musaMediaItem.extend({ type: z.literal("image") });
+const oneVideo = { format: z.literal("reel"), mediaItems: z.tuple([musaMediaItem.extend({ type: z.literal("video") })]) };
+const facebookContent = { ...socialContent, platform: z.literal("facebook"), identity: facebookPageId };
+// One entry per shape the networks take. Facebook shows no text on a story and does not mix photos with videos.
+export const socialPublicationInput = z.union([
+  z.strictObject({ ...facebookContent, ...oneVideo }),
+  z.strictObject({ ...facebookContent, format: z.literal("image"), mediaItems: z.tuple([photo]) }),
+  z.strictObject({ ...facebookContent, format: z.literal("carousel"), mediaItems: z.array(photo).min(2).max(10) }),
+  z.strictObject({ ...facebookContent, format: z.literal("story"), mediaItems: z.tuple([musaMediaItem]), caption: z.literal("") }),
+  z.strictObject({ ...socialContent, ...oneVideo, platform: z.literal("tiktok"), identity: socialId, tiktok: z.strictObject({
     privacyLevel: tiktokPrivacy, allowComment: z.boolean(), allowDuet: z.boolean(), allowStitch: z.boolean(),
     contentPreviewConfirmed: z.literal(true), expressConsentGiven: z.literal(true),
     commercialContentType: tiktokCommercialContent,
