@@ -1,4 +1,4 @@
-import { parseAnswer } from "@/lib/contacts/answers";
+import { isNameFieldKey, parseAnswer, parseNameAnswer } from "@/lib/contacts/answers";
 
 export const MESSAGING_WINDOW_MS = 24 * 60 * 60 * 1_000;
 export const PRIVATE_REPLY_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -24,7 +24,8 @@ export function renderFlowText(text: string, values: Record<string, unknown>) {
 }
 
 export type AnswerResult = { ok: true; value: string } | { ok: false };
-export function parseFlowAnswer(type: string, text: string, choices: readonly { label: string; value?: string }[] = []): AnswerResult {
+/** `fieldKey` names where the answer is saved: a text answer for a name field keeps only the name. */
+export function parseFlowAnswer(type: string, text: string, choices: readonly { label: string; value?: string }[] = [], fieldKey?: string): AnswerResult {
   if (type === "number" || type === "NUMBER") {
     const value = text.trim().replace(",", ".");
     return /^-?\d+(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value)) ? { ok: true, value } : { ok: false };
@@ -33,7 +34,9 @@ export function parseFlowAnswer(type: string, text: string, choices: readonly { 
     const choice = choices.find((item) => [item.label, item.value].some((value) => value?.trim().toLowerCase() === text.trim().toLowerCase()));
     return choice ? { ok: true, value: choice.value ?? choice.label } : { ok: false };
   }
-  return parseAnswer(type.toUpperCase() === "EMAIL" ? "EMAIL" : type.toUpperCase() === "PHONE" ? "PHONE" : "TEXT", text);
+  const answerType = type.toUpperCase() === "EMAIL" ? "EMAIL" : type.toUpperCase() === "PHONE" ? "PHONE" : "TEXT";
+  if (answerType === "TEXT" && isNameFieldKey(fieldKey)) return parseNameAnswer(text);
+  return parseAnswer(answerType, text);
 }
 
 export type ButtonReference = { runId: string; nodeId: string; visit: number; buttonId: string };

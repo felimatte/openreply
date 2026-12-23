@@ -31,9 +31,11 @@ La espera de **Próximo Reel** empieza al activar la campaña. Si estaba pausada
 
 ## Cómo empieza la conversación
 
-La respuesta privada inicial a un comentario es **un mensaje de texto sin botones ni archivos**. Pedí una respuesta escrita, por ejemplo:
+La respuesta privada inicial a un comentario es **un mensaje de texto, sin archivos, con un botón de continuación como máximo**. Pedí una respuesta escrita en el mismo texto, por ejemplo:
 
-> ¡Hola! Respondé SI y te envío la guía.
+> ¡Hola! ¿Querés la guía? Respondeme SÍ y te la mando.
+
+Instagram rechaza el botón en la apertura a quien no sigue la cuenta, y ese rechazo gasta la única respuesta privada del comentario. Por eso el motor consulta antes el seguimiento: si Instagram lo confirma, envía el texto con el botón; si no, envía **el mismo texto sin el botón y sin agregados** (desde el 21/12/2026 ya no se suma «Respondé … para continuar»). Una respuesta escrita sigue el mismo camino que el botón. En la práctica Instagram suele confirmar el seguimiento recién después de que la persona escribió a la cuenta, así que el primer contacto casi siempre recibe la versión sin botón: escribí la apertura para que funcione así.
 
 El motor espera una respuesta de la persona antes de enviar los pasos siguientes. En esta versión cualquier respuesta escrita puede continuar la apertura: escribir SI es una instrucción para la persona, no una validación de palabra clave. Para exigir una respuesta concreta, agregá después una pregunta de opciones y conectá sus caminos.
 
@@ -74,6 +76,8 @@ Los botones web registran clics por recorrido y no bloquean los pasos siguientes
 Podés personalizar textos con `{username}`, `{email}`, `{phone}` y cualquier campo guardado, por ejemplo `{interes}`. El texto original del comentario está disponible como `{comment}`. También se admite `{{username}}` y un valor alternativo como `{{interes|tu recurso}}`. Un campo ausente sin valor alternativo se muestra vacío.
 
 Para guardar respuestas, usá nombres de campo con letras, números y guiones bajos, empezando por una letra. `username` y `comment` están reservados. Para guardar el email o teléfono en su columna habitual, elegí esos tipos y los campos `email` o `phone`.
+
+Las preguntas de texto guardadas en un campo de nombre (`nombre`, `nombres`, `nombre_completo`, `nombre_y_apellido`, `name`, `full_name`, `first_name`) guardan sólo el nombre: se quitan el saludo, la presentación («me llamo», «mi nombre es», «soy») y un «gracias» final. «Hola, yo me llamo Ana Pérez» se guarda como «Ana Pérez». Si no queda nada, se conserva la respuesta tal como llegó. El simulador aplica la misma regla.
 
 Una pregunta puede intentar validar de una a cinco veces y esperar entre uno y 10080 minutos. El editor admite hasta diez opciones. El contacto puede omitir; al agotar los intentos también sigue la salida **Omitir**. El vencimiento usa **Sin respuesta**. Conectá los tres caminos, aunque varios terminen en el mismo paso.
 

@@ -2,9 +2,11 @@ import { describe, it, expect } from "vitest";
 import {
   RESERVED_FIELD_KEYS,
   fieldKeyFromLabel,
+  isNameFieldKey,
   normalizeTagNames,
   parseAnswer,
   parseEmail,
+  parseNameAnswer,
   parsePhone,
   parseTextAnswer,
 } from "../lib/contacts/answers";
@@ -73,6 +75,37 @@ describe("parseTextAnswer", () => {
   it("caps very long answers", () => {
     const result = parseTextAnswer("x".repeat(2000));
     expect(result.ok && result.value.length).toBe(500);
+  });
+});
+
+describe("parseNameAnswer", () => {
+  it.each([
+    ["Felipe Matteucci", "Felipe Matteucci"],
+    ["yo me llamo Felipe Matteucci Sala", "Felipe Matteucci Sala"],
+    ["Mi nombre es Felipe Matteucci", "Felipe Matteucci"],
+    ["Hola! Soy Ana Pérez 😊", "Ana Pérez"],
+    ["Buenas tardes, mi nombre completo es Ana Pérez, gracias", "Ana Pérez"],
+    ["Nombre: Ana   Pérez.", "Ana Pérez"],
+    ["Me llamo Ana", "Ana"],
+    ["Sofía Holanda", "Sofía Holanda"],
+    ["Soyla Martínez", "Soyla Martínez"],
+  ])("reads %j as %j", (text, expected) => {
+    expect(parseNameAnswer(text)).toEqual({ ok: true, value: expected });
+  });
+
+  it("keeps the answer as typed when only the introduction is left", () => {
+    expect(parseNameAnswer("Hola")).toEqual({ ok: true, value: "Hola" });
+  });
+
+  it("rejects an empty answer", () => {
+    expect(parseNameAnswer("  ")).toEqual({ ok: false });
+  });
+
+  it("applies to name fields only", () => {
+    expect(isNameFieldKey("nombre")).toBe(true);
+    expect(isNameFieldKey("Full_Name")).toBe(true);
+    expect(isNameFieldKey("barrio")).toBe(false);
+    expect(isNameFieldKey(undefined)).toBe(false);
   });
 });
 

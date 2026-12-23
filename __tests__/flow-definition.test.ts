@@ -27,14 +27,14 @@ describe("published flow validation", () => {
     opening.data.buttons = [{ id: "guide", label: "Ver guía", kind: "url", url: "https://example.com" }];
     expect(validateFlowDefinition(graph).issues.some((issue) => issue.nodeId === "opening" && issue.message.includes("apertura"))).toBe(true);
   });
-  it("reserves space for the initial button's written alternative", () => {
+  it("accepts an opening with a button up to the text limit, since nothing is appended to it", () => {
     const graph = createDefaultFlow();
     const opening = graph.nodes.find((node) => node.id === "opening");
     if (opening?.type !== "message") throw new Error("Fixture");
     opening.data.buttons = [{ id: "guide", label: "Quiero la guía", kind: "continue" }];
     graph.edges.push({ id: "button_route", source: "opening", sourceHandle: "button.guide", target: "resource" });
     opening.data.blocks = [{ type: "text", text: "á".repeat(490) }];
-    expect(validateFlowDefinition(graph).issues.some((issue) => issue.nodeId === "opening" && issue.message.includes("alternativa"))).toBe(true);
+    expect(validateFlowDefinition(graph).issues.filter((issue) => issue.nodeId === "opening")).toEqual([]);
   });
   it("allows PDFs and multiple media blocks after the opening", () => {
     const graph = createDefaultFlow();

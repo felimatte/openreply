@@ -95,7 +95,11 @@ describe("flow simulator", () => {
     const opening = startSimulation(definition, fields);
     const firstMessage = opening.events.find((event) => event.kind === "bot");
     expect(firstMessage?.buttons).toEqual([]);
-    expect(firstMessage?.text).toContain("Quiero la guía");
+    const openingNode = definition.nodes.find((node) => node.id === "opening");
+    const openingText = openingNode?.type === "message" && openingNode.data.blocks[0].type === "text" ? openingNode.data.blocks[0].text : "";
+    // The same text goes without the button; nothing is appended to it.
+    expect(firstMessage?.text).toBe(openingText.trimEnd());
+    expect(firstMessage?.text).not.toContain("Quiero la guía");
     expect(opening.windowMinutesRemaining).toBeNull();
     expect(opening.waiting).toBe("message");
     expect(opening.finished).toBe(false);
@@ -166,6 +170,16 @@ describe("flow simulator", () => {
     expect(state.fields.email).toBe("felipe@example.com");
     expect(state.tags).toContain("Lead de Reel");
     expect(state.finished).toBe(true);
+  });
+
+  it("saves only the name from a sentence, as a real flow does", () => {
+    const definition = createTemplate("lead");
+    const question = definition.nodes.find((node) => node.type === "input");
+    if (question?.type !== "input") throw new Error("Missing input fixture");
+    Object.assign(question.data, { inputType: "text", fieldKey: "nombre" });
+    const opening = respondSimulation(definition, startSimulation(definition), { text: "SI" });
+    const answered = respondSimulation(definition, opening, { text: "yo me llamo Felipe Matteucci Sala" });
+    expect(answered.fields.nombre).toBe("Felipe Matteucci Sala");
   });
 
   it("uses the same normalized email parser as a real flow", () => {
