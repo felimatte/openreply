@@ -925,7 +925,6 @@ model MusaSocialPublication {
   publicationId       String   @id @db.Uuid
   businessId          String   @db.Uuid
   connectionId        String
-  profileId           String
   accountId           String
   platform            String
   targetIdentity      String

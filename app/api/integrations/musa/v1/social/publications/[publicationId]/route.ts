@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { MusaIntegrationError, musaErrorResponse, musaJson } from "@/lib/integrations/musa/errors";
-import { requireSocialConnection, socialPublicationInput } from "@/lib/integrations/musa/social-policy";
+import { requireSocialCaller, socialPublicationInput } from "@/lib/integrations/musa/social-policy";
 import { getSocialPublication, putSocialPublication } from "@/lib/integrations/musa/social-publications";
 
 export const runtime = "nodejs";
@@ -32,8 +32,8 @@ async function requestPayload(request: Request) {
 
 export async function GET(request: Request, context: Context) {
   try {
-    const connection = requireSocialConnection(request);
-    return musaJson(await getSocialPublication(connection, await publicationId(context)));
+    const caller = requireSocialCaller(request);
+    return musaJson(await getSocialPublication(caller, await publicationId(context)));
   } catch (error) {
     return musaErrorResponse(error);
   }
@@ -41,8 +41,8 @@ export async function GET(request: Request, context: Context) {
 
 export async function PUT(request: Request, context: Context) {
   try {
-    const connection = requireSocialConnection(request);
-    return musaJson(await putSocialPublication(connection, await publicationId(context), await requestPayload(request)));
+    const caller = requireSocialCaller(request);
+    return musaJson(await putSocialPublication(caller, await publicationId(context), await requestPayload(request)));
   } catch (error) {
     return musaErrorResponse(error);
   }

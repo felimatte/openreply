@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as getAccounts } from "@/app/api/integrations/musa/v1/social/accounts/route";
+import { DELETE as deleteAccount } from "@/app/api/integrations/musa/v1/social/accounts/[accountId]/route";
 import { GET as getCreator } from "@/app/api/integrations/musa/v1/social/accounts/[accountId]/creator-info/route";
+import { POST as connect } from "@/app/api/integrations/musa/v1/social/connect/route";
 import { GET, PUT } from "@/app/api/integrations/musa/v1/social/publications/[publicationId]/route";
 import type { MusaSocialPublication, Prisma } from "@/app/generated/prisma/client";
 
@@ -8,28 +10,33 @@ const db = vi.hoisted(() => ({ findFirst: vi.fn(), create: vi.fn(), updateMany: 
 vi.mock("@/lib/db/client", () => ({ prisma: { musaSocialPublication: db } }));
 
 const businessId = "4000d236-6a14-4144-8cad-f8f4b674f9e7";
+const otherBusiness = "5c8f3b1e-2d74-4f0a-9b36-7e1d2c3b4a5f";
 const publicationId = "a3cb8ef2-82fb-48bd-8062-1912dd93c003";
-const connectionId = "pilot-a";
 const profileId = "3425517c5b895ea764163a71";
+const otherProfile = "b7d1f0a2c3e4958677a1b2c3";
 const facebookId = "760c7183dd04a87f825b8725";
 const tiktokId = "ec8908b37682284b6d841b87";
 const pageId = "775431365121589";
 const tiktokUser = "tiktok-native-id";
 const remoteId = "4d504d2b33b3f8f3d66e7161";
-const otherId = "a09e498f6db34eb15284e68d";
+const foreignAccount = "a09e498f6db34eb15284e68d";
 const bearer = "test-only-bridge-token-musa-social-0001";
 const vendorKey = "fixture-only-zernio-api-key";
+const returnUrl = "https://musa.example.test/api/integrations/social/callback?negocio=cliente&red=facebook";
+const consentUrl = "https://www.facebook.com/v21.0/dialog/oauth?client_id=1";
 const route = { params: Promise.resolve({ publicationId }) };
 const outgoing = vi.fn<typeof fetch>();
 const facebookPayload = {
-  connectionId, platform: "facebook", accountId: facebookId, caption: "",
+  connectionId: profileId, platform: "facebook", accountId: facebookId, identity: pageId, caption: "",
   videoUrl: "https://media.example.test/clip.mp4?signature=fixture",
   scheduledFor: new Date(Date.now() - 60_000).toISOString(),
 };
-const tikTokPayload = { ...facebookPayload, platform: "tiktok", accountId: tiktokId, tiktok: {
+const tikTokPayload = { ...facebookPayload, platform: "tiktok", accountId: tiktokId, identity: tiktokUser, tiktok: {
   privacyLevel: "PUBLIC_TO_EVERYONE", allowComment: false, allowDuet: false, allowStitch: false,
   contentPreviewConfirmed: true, expressConsentGiven: true, commercialContentType: "none",
 } };
+const facebookAccount = { _id: facebookId, platform: "facebook", profileId: { _id: profileId }, username: "fb-user", isActive: true };
+const tiktokAccount = { _id: tiktokId, platform: "tiktok", profileId, platformUserId: tiktokUser, username: "cocinando", isActive: true };
 const creator = {
   creator: { canPostMore: true }, privacyLevels: [{ value: "PUBLIC_TO_EVERYONE" }],
   postingLimits: { maxVideoDurationSec: 120, interactionSettings: {
@@ -43,8 +50,9 @@ type FindArgs = { where: Prisma.MusaSocialPublicationWhereInput };
 type UpdateArgs = FindArgs & { data: Partial<Row> };
 let row: Row | undefined;
 let mockRemotePost: ReturnType<typeof providerPost>;
-let expectTikTokUser: string;
-let addFacebookPage: boolean;
+let profiles: { _id: string; externalId: string | null }[];
+let accounts: Record<string, unknown>[];
+let pages: { id: string; name: string }[];
 
 function providerPost(platform = "facebook", accountId = facebookId, status = "pending", platformPostId: string | null = null,
   platformPostUrl: string | null = null) {
@@ -58,11 +66,14 @@ function request(method = "GET", body?: unknown, targetBusiness = businessId, to
     body: body === undefined ? undefined : JSON.stringify(body) });
 }
 
+function account(accountId: string) {
+  return { params: Promise.resolve({ accountId }) };
+}
+
 function matches(where: Prisma.MusaSocialPublicationWhereInput) {
   if (!row) return false;
   const tick = Date.now();
-  return row.publicationId === where.publicationId && row.businessId === where.businessId && row.connectionId === where.connectionId &&
-    (where.profileId === undefined || row.profileId === where.profileId) &&
+  return row.publicationId === where.publicationId && row.businessId === where.businessId &&
     (where.status === undefined || row.status === where.status) &&
     (where.leaseToken === undefined || row.leaseToken === where.leaseToken) &&
     (where.providerPostId === undefined || row.providerPostId === where.providerPostId) &&
@@ -70,28 +81,35 @@ function matches(where: Prisma.MusaSocialPublicationWhereInput) {
     (!where.AND || (row.leaseUntil?.getTime() ?? 0) <= tick && (row.nextAttemptAt?.getTime() ?? 0) <= tick);
 }
 
-async function provider(input: string | URL | Request) {
-  const path = new URL(String(input)).pathname;
-  if (path === "/api/v1/accounts") return Response.json({ accounts: [
-    { _id: otherId, platform: "tiktok", profileId, username: "unrelated", isActive: true },
-    { _id: facebookId, platform: "facebook", profileId: { _id: profileId }, username: "fb-user", isActive: true },
-    { _id: tiktokId, platform: "tiktok", profileId, platformUserId: expectTikTokUser, username: "cocinando", isActive: true },
-  ] });
+async function provider(input: string | URL | Request, init?: RequestInit) {
+  const { pathname: path, searchParams } = new URL(String(input));
+  if (path === "/api/v1/profiles" && init?.method === "POST") {
+    const { externalId } = JSON.parse(String(init.body));
+    profiles.push({ _id: profileId, externalId });
+    return Response.json({ message: "Profile created", profile: { _id: profileId, externalId } }, { status: 201 });
+  }
+  if (path === "/api/v1/profiles") return Response.json({ profiles });
+  if (path === "/api/v1/accounts") return Response.json({ accounts: accounts.filter(item =>
+    JSON.stringify(item.profileId).includes(String(searchParams.get("profileId")))) });
+  if (path === "/api/v1/connect/facebook" || path === "/api/v1/connect/tiktok") return Response.json({ authUrl: consentUrl });
+  if (path === "/api/v1/accounts/" + facebookId && init?.method === "DELETE") return Response.json({ message: "Disconnected" });
   if (path.endsWith("/health")) {
     const accountId = path.split("/")[4];
     return Response.json({ accountId, platform: accountId === facebookId ? "facebook" : "tiktok",
       status: "healthy", tokenStatus: { valid: true }, permissions: { canPost: true } });
   }
-  if (path.endsWith("/facebook-page")) return Response.json({ selectedPageId: "15", pages: [
-    { id: "15", name: "Unrelated default Page" }, ...(addFacebookPage ? [{ id: pageId, name: "Cocinando IA" }] : []),
-  ] });
+  if (path.endsWith("/facebook-page")) return Response.json({ selectedPageId: pageId, pages });
   if (path.endsWith("/creator-info")) return Response.json(creator);
   if (path === "/api/v1/posts" || path === "/api/v1/posts/" + remoteId) return Response.json(mockRemotePost);
   throw new Error("Unexpected fixture endpoint: " + path);
 }
 
+function calls(method: string, path: string) {
+  return outgoing.mock.calls.filter(([target, options]) => new URL(String(target)).pathname === "/api/v1" + path && options?.method === method);
+}
+
 function upstreamPosts() {
-  return outgoing.mock.calls.filter(([target, options]) => String(target).endsWith("/posts") && options?.method === "POST");
+  return calls("POST", "/posts");
 }
 
 function releaseDelay() {
@@ -104,16 +122,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.unstubAllEnvs();
   row = undefined;
-  addFacebookPage = true;
-  expectTikTokUser = tiktokUser;
+  profiles = [{ _id: otherProfile, externalId: otherBusiness }, { _id: profileId, externalId: businessId }];
+  accounts = [facebookAccount, tiktokAccount,
+    { ...tiktokAccount, _id: foreignAccount, profileId: otherProfile, username: "another-client" }];
+  pages = [{ id: "15", name: "Unrelated Page" }, { id: pageId, name: "Cocinando IA" }];
   mockRemotePost = providerPost();
-  const env = {
-    MUSA_SOCIAL_BUSINESS_ID: businessId, MUSA_SOCIAL_CONNECTION_ID: connectionId,
-    MUSA_SOCIAL_BRIDGE_TOKEN: bearer, MUSA_SOCIAL_PROFILE_ID: profileId, ZERNIO_API_KEY: vendorKey,
-    MUSA_SOCIAL_FACEBOOK_ACCOUNT_ID: facebookId, MUSA_SOCIAL_FACEBOOK_PAGE_ID: pageId,
-    MUSA_SOCIAL_TIKTOK_ACCOUNT_ID: tiktokId, MUSA_SOCIAL_TIKTOK_PLATFORM_USER_ID: tiktokUser,
-  };
-  Object.entries(env).forEach(([name, value]) => vi.stubEnv(name, value));
+  vi.stubEnv("MUSA_SOCIAL_BRIDGE_TOKEN", bearer);
+  vi.stubEnv("ZERNIO_API_KEY", vendorKey);
   vi.stubGlobal("fetch", outgoing);
   outgoing.mockReset().mockImplementation(provider);
   db.findFirst.mockImplementation(async ({ where }: FindArgs) => matches(where) ? { ...row } : null);
@@ -131,44 +146,129 @@ beforeEach(() => {
   });
 });
 
-describe("MUSA Facebook and TikTok bridge", () => {
-  it("protects the pilot and lists only pinned accounts and their publication capability", async () => {
+describe("MUSA social connections, one Zernio profile per client", () => {
+  it("lists the accounts of the client's own profile with the identity MUSA has to pin", async () => {
     expect((await getAccounts(request("GET", undefined, "unknown"))).status).toBe(401);
     expect((await getAccounts(request("GET", undefined, businessId, "wrong-token"))).status).toBe(401);
+    vi.stubEnv("ZERNIO_API_KEY", "");
+    expect((await getAccounts(request())).status).toBe(401);
     expect(outgoing).not.toHaveBeenCalled();
 
+    vi.stubEnv("ZERNIO_API_KEY", vendorKey);
     const response = await getAccounts(request());
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(await response.json()).toEqual({ version: 1, connectionId, accounts: [
-      { id: facebookId, platform: "facebook", username: "Cocinando IA", pageId, canPublish: true },
-      { id: tiktokId, platform: "tiktok", username: "cocinando", canPublish: true },
+    expect(await response.json()).toEqual({ version: 1, connectionId: profileId, accounts: [
+      { id: facebookId, platform: "facebook", identity: pageId, username: "Cocinando IA", canPublish: true },
+      { id: tiktokId, platform: "tiktok", identity: tiktokUser, username: "cocinando", canPublish: true },
     ] });
     expect(outgoing.mock.calls.every(([, options]) => options?.method === "GET")).toBe(true);
   });
 
-  it("reads creator options without defaults, and refuses a substituted TikTok account", async () => {
-    const context = { params: Promise.resolve({ accountId: tiktokId }) };
-    const response = await getCreator(request(), context);
+  it("gives a client without a profile nothing, even if the provider ignores the filter", async () => {
+    profiles = [{ _id: otherProfile, externalId: otherBusiness }, { _id: profileId, externalId: null }];
+    expect(await (await getAccounts(request())).json()).toEqual({ version: 1, connectionId: null, accounts: [] });
+    expect(calls("GET", "/accounts")).toHaveLength(0);
+  });
+
+  it("reports an account whose Page is no longer available as unable to publish", async () => {
+    pages = [{ id: "15", name: "Unrelated Page" }];
+    accounts = [facebookAccount];
+    expect(await (await getAccounts(request())).json()).toEqual({ version: 1, connectionId: profileId, accounts: [
+      { id: facebookId, platform: "facebook", identity: pageId, username: "fb-user", canPublish: false },
+    ] });
+  });
+
+  it("lists a healthy TikTok when Facebook cannot confirm its Page", async () => {
+    outgoing.mockImplementation(async (input, init) => String(input).endsWith("/facebook-page")
+      ? Response.json({}, { status: 502 }) : provider(input, init));
+    expect(await (await getAccounts(request())).json()).toEqual({ version: 1, connectionId: profileId, accounts: [
+      { id: tiktokId, platform: "tiktok", identity: tiktokUser, username: "cocinando", canPublish: true },
+    ] });
+  });
+
+  it("creates the client's profile once and asks only for permission to publish", async () => {
+    profiles = [];
+    accounts = [];
+    const body = { platform: "facebook", businessName: "Cliente de prueba", redirectUrl: returnUrl };
+    const response = await connect(request("POST", body));
+    expect(await response.json()).toEqual({ version: 1, authUrl: consentUrl });
+    const [[, creation]] = calls("POST", "/profiles");
+    expect(JSON.parse(String(creation?.body))).toEqual({ name: "Cliente de prueba (4000d236)", externalId: businessId });
+    const [[link]] = calls("GET", "/connect/facebook");
+    expect(Object.fromEntries(new URL(String(link)).searchParams)).toEqual({
+      profileId, redirect_url: returnUrl, scopes: "posting" });
+
+    expect((await connect(request("POST", body))).status).toBe(200);
+    expect(calls("POST", "/profiles")).toHaveLength(1);
+  });
+
+  it("uses the profile a simultaneous request created first", async () => {
+    profiles = [];
+    outgoing.mockImplementation(async (input, init) => {
+      if (init?.method !== "POST") return provider(input, init);
+      profiles.push({ _id: profileId, externalId: businessId });
+      return Response.json({ code: "profile_external_id_conflict" }, { status: 409 });
+    });
+    const response = await connect(request("POST", { platform: "tiktok", businessName: "Cliente de prueba", redirectUrl: returnUrl }));
+    expect(await response.json()).toEqual({ version: 1, authUrl: consentUrl });
+  });
+
+  it("renews the connected account instead of adding a second one for the network", async () => {
+    await connect(request("POST", { platform: "facebook", businessName: "Cliente de prueba", redirectUrl: returnUrl }));
+    const [[link]] = calls("GET", "/connect/facebook");
+    expect(new URL(String(link)).searchParams.get("reconnectAccountId")).toBe(facebookId);
+  });
+
+  it("needs no consent address when the provider restores the account by itself", async () => {
+    outgoing.mockImplementation(async (input, init) => String(input).includes("/connect/")
+      ? Response.json({ message: "Reconnected", account: { _id: facebookId, platform: "facebook" } }) : provider(input, init));
+    const response = await connect(request("POST", { platform: "facebook", businessName: "Cliente de prueba", redirectUrl: returnUrl }));
+    expect(await response.json()).toEqual({ version: 1, authUrl: null });
+  });
+
+  it("explains a paid account and rejects an unusable return or consent address", async () => {
+    const body = { platform: "facebook", businessName: "Cliente de prueba", redirectUrl: returnUrl };
+    expect((await connect(request("POST", { ...body, redirectUrl: "http://musa.example.test/" }))).status).toBe(400);
+    expect((await connect(request("POST", { ...body, platform: "instagram" }))).status).toBe(400);
+    expect(outgoing).not.toHaveBeenCalled();
+
+    outgoing.mockImplementation(async (input, init) => String(input).includes("/connect/")
+      ? Response.json({ reason: "free_tier_exceeded" }, { status: 402 }) : provider(input, init));
+    const paid = await connect(request("POST", body));
+    expect(paid.status).toBe(402);
+    expect((await paid.json()).error.code).toBe("PROVIDER_PAYMENT_REQUIRED");
+
+    outgoing.mockImplementation(async (input, init) => String(input).includes("/connect/")
+      ? Response.json({ authUrl: "javascript:alert(1)" }) : provider(input, init));
+    expect((await connect(request("POST", body))).status).toBe(503);
+  });
+
+  it("disconnects only accounts of the client, and repeating it is harmless", async () => {
+    expect(await (await deleteAccount(request("DELETE"), account(facebookId))).json()).toEqual({ version: 1, disconnected: true });
+    const [[target]] = calls("DELETE", "/accounts/" + facebookId);
+    expect(new URL(String(target)).searchParams.get("purge")).toBe("true");
+    expect(calls("DELETE", "/accounts/" + facebookId)).toHaveLength(1);
+
+    outgoing.mockImplementation(async (input, init) => init?.method === "DELETE"
+      ? Response.json({ error: "Account not found" }, { status: 404 }) : provider(input, init));
+    expect((await deleteAccount(request("DELETE"), account(facebookId))).status).toBe(200);
+    expect((await deleteAccount(request("DELETE"), account(foreignAccount))).status).toBe(200);
+    expect(calls("DELETE", "/accounts/" + foreignAccount)).toHaveLength(0);
+    expect((await deleteAccount(request("DELETE"), account("../profiles"))).status).toBe(400);
+  });
+
+  it("reads creator options without defaults, and only for the client's TikTok", async () => {
+    const response = await getCreator(request(), account(tiktokId));
     expect(await response.json()).toEqual({ version: 1, accountId: tiktokId,
       privacyLevels: ["PUBLIC_TO_EVERYONE"], commercialContentTypes: ["none", "brand_organic"],
       interactionSettings: { allowComment: true, allowDuet: false, allowStitch: false },
       canPostMore: true, maxVideoDurationSec: 120 });
-
-    expectTikTokUser = "substituted-tiktok";
-    expect((await getCreator(request(), context)).status).toBe(403);
-    expect(upstreamPosts()).toHaveLength(0);
+    expect((await getCreator(request(), account(foreignAccount))).status).toBe(403);
+    expect((await getCreator(request(), account(facebookId))).status).toBe(403);
   });
+});
 
-  it("lists a healthy TikTok when Facebook cannot confirm its Page", async () => {
-    outgoing.mockImplementation(async (input) => String(input).endsWith("/facebook-page")
-      ? Response.json({}, { status: 502 }) : provider(input));
-    const response = await getAccounts(request());
-    expect(await response.json()).toEqual({ version: 1, connectionId, accounts: [
-      { id: tiktokId, platform: "tiktok", username: "cocinando", canPublish: true },
-    ] });
-    expect(upstreamPosts()).toHaveLength(0);
-  });
-
+describe("MUSA Facebook and TikTok publications", () => {
   it("creates one Reel for the pinned Page, leaves the caption empty, and reads the exact receipt", async () => {
     expect((await GET(request(), route)).status).toBe(404);
     const response = await PUT(request("PUT", facebookPayload), route);
@@ -216,7 +316,7 @@ describe("MUSA Facebook and TikTok bridge", () => {
     let sendCount = 0;
     outgoing.mockImplementation(async (input, init) => {
       if (init?.method === "POST" && sendCount++ === 0) throw new Error("timeout");
-      return provider(input);
+      return provider(input, init);
     });
     expect(await (await PUT(request("PUT", facebookPayload), route)).json()).toMatchObject({
       status: "processing", errorCode: "PROVIDER_UNREACHABLE",
@@ -232,24 +332,38 @@ describe("MUSA Facebook and TikTok bridge", () => {
     expect(first[1]?.headers).toEqual(second[1]?.headers);
   });
 
-  it("fails closed if the Page was removed, the account changed, the time is early, or the grant rotated", async () => {
+  it("waits for the scheduled time and validates the pinned identity before calling the provider", async () => {
     const future = new Date(Date.now() + 120_000).toISOString();
     expect((await PUT(request("PUT", { ...facebookPayload, scheduledFor: future }), route)).status).toBe(409);
-    expect((await PUT(request("PUT", { ...facebookPayload, accountId: otherId }), route)).status).toBe(403);
+    const { identity, ...unpinned } = facebookPayload;
+    expect(identity).toBe(pageId);
+    expect((await PUT(request("PUT", unpinned), route)).status).toBe(400);
+    expect((await PUT(request("PUT", { ...facebookPayload, identity: tiktokUser }), route)).status).toBe(400);
     expect(outgoing).not.toHaveBeenCalled();
-    addFacebookPage = false;
-    expect(await (await PUT(request("PUT", facebookPayload), route)).json()).toMatchObject({
+  });
+
+  it.each([
+    ["the Page is no longer available", facebookPayload, () => { pages = [{ id: "15", name: "Unrelated Page" }]; }],
+    ["the account now belongs to another TikTok user", tikTokPayload, () => {
+      accounts = [{ ...tiktokAccount, platformUserId: "substituted-tiktok" }];
+    }],
+    ["the account was disconnected", facebookPayload, () => { accounts = [tiktokAccount]; }],
+    ["the account belongs to another client", { ...tikTokPayload, accountId: foreignAccount }, () => undefined],
+    ["the client's profile was replaced", { ...facebookPayload, connectionId: otherProfile }, () => undefined],
+  ])("fails without publishing when %s", async (_reason, payload, change) => {
+    change();
+    expect(await (await PUT(request("PUT", payload), route)).json()).toMatchObject({
       status: "failed", errorCode: "RECONNECT_REQUIRED",
     });
     expect(upstreamPosts()).toHaveLength(0);
+  });
 
-    vi.stubEnv("MUSA_SOCIAL_FACEBOOK_PAGE_ID", "15");
-    expect((await GET(request(), route)).status).toBe(409);
-    vi.stubEnv("MUSA_SOCIAL_PROFILE_ID", otherId);
-    expect((await GET(request(), route)).status).toBe(404);
-    vi.stubEnv("MUSA_SOCIAL_PROFILE_ID", profileId);
-    vi.stubEnv("MUSA_SOCIAL_CONNECTION_ID", "rotated");
-    expect((await GET(request(), route)).status).toBe(404);
+  it("keeps each client's receipts to itself", async () => {
+    expect((await PUT(request("PUT", facebookPayload), route)).status).toBe(200);
+    outgoing.mockClear();
+    expect((await GET(request("GET", undefined, otherBusiness), route)).status).toBe(404);
+    expect((await PUT(request("PUT", facebookPayload, otherBusiness), route)).status).toBe(409);
+    expect(outgoing).not.toHaveBeenCalled();
   });
 
   it("accepts concurrent confirmation of one UUID without creating two posts", async () => {

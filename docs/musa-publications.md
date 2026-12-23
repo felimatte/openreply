@@ -1,32 +1,50 @@
 # Publishing from MUSA
 
-## Facebook and TikTok pilot
+## Facebook and TikTok, one Zernio profile per client
 
-Social video endpoints use `/api/integrations/musa/v1/social` and authenticate
-with `MUSA_SOCIAL_BRIDGE_TOKEN` and the `X-Musa-Business-Id` header. Configure a
-single business UUID, a stable connection ID and a Zernio profile dedicated to
-the pilot. Use a server-side Zernio key scoped to that profile with read/write
-access to Accounts and Publishing. The Facebook account and Page IDs form a
-pair. The TikTok account ID and native platform user ID form the other pair.
-Either pair can be enabled on its own. See the names in `.env.example`.
+Social endpoints use `/api/integrations/musa/v1/social` and authenticate with
+`MUSA_SOCIAL_BRIDGE_TOKEN` and the `X-Musa-Business-Id` header. The token
+identifies MUSA, which checks the person's session, role and business before
+calling. The header selects the client.
 
-- `GET /social/accounts` lists those permitted destinations and their publishing
-  capability. The Facebook Page also appears by its name and native ID.
-- `GET /social/accounts/{accountId}/creator-info` reports options for the permitted
+Each client has its own Zernio profile, labelled with the MUSA business ID in
+`externalId`. Before connecting, listing, disconnecting or publishing, the server
+looks the profile up by that label and checks the label in the answer. Accounts
+outside that profile stay out of reach. No per-client configuration is needed:
+the server holds only `ZERNIO_API_KEY` and the bridge token (see `.env.example`).
+
+- `POST /social/connect` takes `{platform,businessName,redirectUrl}` and returns
+  `{authUrl}` for the browser. The first connection creates the client's profile.
+  Zernio hosts the consent and the Page picker, then returns to `redirectUrl`. The
+  request asks only for the `posting` scope. A client has one account per
+  network: when one exists, the link renews it and Zernio refuses a different
+  one. `authUrl` is `null` when Zernio restored the account without asking: read
+  the accounts again. `402` means that Zernio needs a payment method for one more
+  account.
+- `GET /social/accounts` returns `{connectionId,accounts}`. `connectionId` is the
+  client's Zernio profile, `null` before the first connection. Each account has
+  its `identity`: the Facebook Page ID or the TikTok user ID that Zernio reports.
+  MUSA stores that identity and sends it with every publication.
+- `DELETE /social/accounts/{accountId}` deletes the account in Zernio at once
+  (`purge=true`), so it stops counting as a connected account and the client can
+  choose another one. Connecting the same Page or user later gives a new account
+  ID, and publications pinned to the old one fail with `RECONNECT_REQUIRED`.
+  Repeating it is harmless.
+- `GET /social/accounts/{accountId}/creator-info` reports the options of the client's
   TikTok account. MUSA collects the selected options and consent for the actual
   video and caption before scheduling.
 - `PUT /social/publications/{uuid}` submits one due video, bound to the connection,
-  account and platform. Replay the exact request with the same UUID while it is
-  processing. The provider receives a Reel for Facebook and a direct video for
-  TikTok. It fetches the video from the HTTPS URL in the request.
-- `GET /social/publications/{uuid}` reads a saved receipt and can reconcile a
-  known Zernio post. The request never creates a post. The receipt becomes
-  published once the provider confirms the native media ID.
+  account, identity and platform. If any of them changed since MUSA pinned it, the
+  receipt fails with `RECONNECT_REQUIRED` and nothing is sent. Replay the exact
+  request with the same UUID while it is processing. The provider receives a Reel
+  for Facebook and a direct video for TikTok. It fetches the video from the HTTPS
+  URL in the request.
+- `GET /social/publications/{uuid}` reads a receipt saved for the same business and
+  can reconcile a known Zernio post. The request never creates a post. The receipt
+  becomes published once the provider confirms the native media ID.
 
-Change the connection ID when assigning a new profile or different destinations.
-Refreshing the key for the same profile and targets preserves the receipt scope.
-The pilot uses the existing application database after applying the additive
-migration. Instagram publishing is described in the following sections.
+This uses the existing application database after applying the additive migration.
+Instagram publishing is described in the following sections.
 
 ## Instagram
 

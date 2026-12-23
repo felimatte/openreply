@@ -1,17 +1,19 @@
 import { z } from "zod";
 import { MusaIntegrationError } from "./errors";
 import { MusaProviderError, publicationProviderRequest } from "./publications-provider";
-import { requireSocialTarget, socialId, tiktokCommercialContent, tiktokPrivacy, zernioId,
-  type SocialConnection, type SocialPublicationInput, type SocialTarget } from "./social-policy";
+import { socialId, socialPlatform, tiktokCommercialContent, tiktokPrivacy, zernioId, type SocialCaller,
+  type SocialConnectInput, type SocialPublicationInput, type SocialTarget } from "./social-policy";
 import { musaPublicMediaUrl } from "./publications-policy";
 
 const idOrAccount = z.union([zernioId, z.object({ _id: zernioId }).transform(value => value._id)]);
 const accountItem = z.object({
-  _id: zernioId, platform: z.string(), profileId: idOrAccount, isActive: z.boolean(),
+  _id: zernioId, platform: socialPlatform, profileId: idOrAccount, isActive: z.boolean(),
   username: z.string().min(1).max(100).nullish(), displayName: z.string().min(1).max(100).nullish(),
   platformUserId: socialId.nullish(),
 });
+type ProfileAccount = z.infer<typeof accountItem>;
 const accountsResponse = z.object({ accounts: z.array(z.unknown()) });
+const profilesResponse = z.object({ profiles: z.array(z.unknown()) });
 const healthResponse = z.object({
   accountId: zernioId, platform: z.string(), status: z.enum(["healthy", "warning", "error"]),
   tokenStatus: z.object({ valid: z.boolean() }),
@@ -19,11 +21,11 @@ const healthResponse = z.object({
 });
 const pagesResponse = z.object({
   pages: z.array(z.object({ id: z.string(), name: z.string().min(1).max(100).nullish() })),
+  selectedPageId: socialId.nullish(),
 });
 
-function zernio(connection: SocialConnection, accountId: string, path: string,
-  options?: Parameters<typeof publicationProviderRequest>[2]) {
-  return publicationProviderRequest({ provider: "ZERNIO", accountId, apiKey: connection.apiKey }, path, options);
+function zernio(caller: SocialCaller, path: string, options?: Parameters<typeof publicationProviderRequest>[2]) {
+  return publicationProviderRequest({ provider: "ZERNIO", apiKey: caller.apiKey }, path, options);
 }
 
 function validated<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> {
@@ -32,50 +34,109 @@ function validated<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> {
   return result.data;
 }
 
-export function handleSocialReadError(error: unknown) {
+export function toSocialError(error: unknown) {
   if (!(error instanceof MusaProviderError)) return error;
-  const status = error.retryable ? 503 : error.code === "RECONNECT_REQUIRED" ? 403 : 502;
-  return new MusaIntegrationError(status, error.code, "Zernio could not verify this social connection.");
+  const status = error.retryable ? 503 : error.code === "RECONNECT_REQUIRED" ? 403
+    : error.code === "PROVIDER_PAYMENT_REQUIRED" ? 402 : 502;
+  return new MusaIntegrationError(status, error.code, "Zernio could not complete this request for the social connection.");
 }
 
-async function findSocialAccount(connection: SocialConnection, target: SocialTarget, account: z.infer<typeof accountItem> | undefined) {
-  if (!account || account.profileId !== connection.profileId || account._id !== target.accountId || account.platform !== target.platform ||
-    (target.platform === "tiktok" && account.platformUserId !== target.platformUserId)) return null;
-  const path = "/accounts/" + target.accountId;
-  const [healthRaw, pagesRaw] = await Promise.all([
-    zernio(connection, target.accountId, path + "/health"),
-    target.platform === "facebook" ? zernio(connection, target.accountId, path + "/facebook-page") : null,
-  ]);
-  const health = validated(healthResponse, healthRaw);
-  if (health.accountId !== target.accountId || health.platform !== target.platform)
-    throw new MusaProviderError("PROVIDER_ACCOUNT_MISMATCH");
-  const page = target.platform === "facebook" ? validated(pagesResponse, pagesRaw).pages.find(item => item.id === target.pageId) : null;
-  if (target.platform === "facebook" && !page) return null;
-  const username = page?.name ?? account.username ?? account.displayName;
-  if (!username) throw new MusaProviderError("PROVIDER_INVALID_RESPONSE", false, true);
-  return { id: target.accountId, platform: target.platform, username,
-    ...(target.platform === "facebook" ? { pageId: target.pageId } : {}),
-    canPublish: account.isActive && health.status !== "error" && health.tokenStatus.valid && health.permissions.canPost };
+// Each client owns one Zernio profile, labelled with its MUSA business ID. The label is checked on
+// every answer, not only sent as a filter: it is what keeps one client out of another's accounts.
+function ownProfile(caller: SocialCaller) {
+  return z.object({ _id: zernioId, externalId: z.literal(caller.businessId) });
 }
 
-async function profileAccounts(connection: SocialConnection) {
-  const { accounts } = validated(accountsResponse, await zernio(connection, connection.targets[0].accountId,
-    "/accounts?profileId=" + connection.profileId));
-  const chosen = new Set(connection.targets.map(target => target.accountId));
+async function findProfile(caller: SocialCaller): Promise<string | undefined> {
+  const { profiles } = validated(profilesResponse, await zernio(caller, "/profiles?externalId=" + caller.businessId));
+  const own = ownProfile(caller);
+  return profiles.flatMap(raw => {
+    const profile = own.safeParse(raw);
+    return profile.success ? [profile.data._id] : [];
+  })[0];
+}
+
+async function ensureProfile(caller: SocialCaller, businessName: string) {
+  const existing = await findProfile(caller);
+  if (existing) return existing;
+  try {
+    const raw = await zernio(caller, "/profiles", { method: "POST", body: {
+      name: `${businessName} (${caller.businessId.slice(0, 8)})`, externalId: caller.businessId } });
+    return validated(z.object({ profile: ownProfile(caller) }), raw).profile._id;
+  } catch (error) {
+    // Two people can start at once. Zernio accepts one profile per label, so the other request reads it.
+    const concurrent = error instanceof MusaProviderError && error.code === "PROVIDER_DUPLICATE_CONTENT"
+      ? await findProfile(caller) : undefined;
+    if (!concurrent) throw error;
+    return concurrent;
+  }
+}
+
+async function profileAccounts(caller: SocialCaller, profileId: string) {
+  const { accounts } = validated(accountsResponse, await zernio(caller, "/accounts?profileId=" + profileId));
   return accounts.flatMap(raw => {
     const account = accountItem.safeParse(raw);
-    return account.success && chosen.has(account.data._id) ? [account.data] : [];
+    return account.success && account.data.profileId === profileId ? [account.data] : [];
   });
 }
 
-export async function listSocialAccounts(connection: SocialConnection) {
-  const available = await profileAccounts(connection);
-  const checks = await Promise.allSettled(connection.targets.map(target =>
-    findSocialAccount(connection, target, available.find(item => item._id === target.accountId))));
-  const accounts = checks.flatMap(check => check.status === "fulfilled" && check.value ? [check.value] : []);
+/** Without a pinned identity it reports the one in use; with it, whether that exact Page or user can still publish. */
+async function describeAccount(caller: SocialCaller, account: ProfileAccount, pinned?: string) {
+  const path = "/accounts/" + account._id;
+  const [healthRaw, pagesRaw] = await Promise.all([
+    zernio(caller, path + "/health"),
+    account.platform === "facebook" ? zernio(caller, path + "/facebook-page") : null,
+  ]);
+  const health = validated(healthResponse, healthRaw);
+  if (health.accountId !== account._id || health.platform !== account.platform)
+    throw new MusaProviderError("PROVIDER_ACCOUNT_MISMATCH");
+  const facebook = account.platform === "facebook" ? validated(pagesResponse, pagesRaw) : null;
+  const identity = pinned ?? facebook?.selectedPageId ?? account.platformUserId;
+  const page = facebook?.pages.find(item => item.id === identity);
+  const username = page?.name ?? account.username ?? account.displayName;
+  if (!identity || !username) throw new MusaProviderError("PROVIDER_INVALID_RESPONSE", false, true);
+  const reachable = facebook ? Boolean(page) : account.platformUserId === identity;
+  return { id: account._id, platform: account.platform, identity, username,
+    canPublish: reachable && account.isActive && health.status !== "error" && health.tokenStatus.valid && health.permissions.canPost };
+}
+
+export async function listSocialAccounts(caller: SocialCaller) {
+  const profileId = await findProfile(caller);
+  if (!profileId) return { version: 1 as const, connectionId: null, accounts: [] };
+  const connected = await profileAccounts(caller, profileId);
+  const checks = await Promise.allSettled(connected.map(account => describeAccount(caller, account)));
+  const accounts = checks.flatMap(check => check.status === "fulfilled" ? [check.value] : []);
   const failure = checks.find(check => check.status === "rejected");
   if (!accounts.length && failure) throw failure.reason;
-  return { version: 1 as const, connectionId: connection.connectionId, accounts };
+  return { version: 1 as const, connectionId: profileId, accounts };
+}
+
+// Zernio answers with the account, and no address, when it can restore one it had disconnected.
+const connectResponse = z.union([
+  z.object({ authUrl: musaPublicMediaUrl }),
+  z.object({ account: z.object({}) }).transform(() => ({ authUrl: null })),
+]);
+
+/** One account per network and client: if there is one already, Zernio renews it and refuses a different one. */
+export async function startSocialConnection(caller: SocialCaller, input: SocialConnectInput) {
+  const profileId = await ensureProfile(caller, input.businessName);
+  const current = (await profileAccounts(caller, profileId)).find(account => account.platform === input.platform);
+  const query = new URLSearchParams({ profileId, redirect_url: input.redirectUrl, scopes: "posting",
+    ...(current ? { reconnectAccountId: current._id } : {}) });
+  const raw = await zernio(caller, `/connect/${input.platform}?${query}`);
+  return { version: 1 as const, authUrl: validated(connectResponse, raw).authUrl };
+}
+
+/** Purges the account: Zernio would otherwise keep it for an hour and restore it instead of offering another one. */
+export async function disconnectSocialAccount(caller: SocialCaller, accountId: string) {
+  const profileId = await findProfile(caller);
+  if (profileId && (await profileAccounts(caller, profileId)).some(account => account._id === accountId)) {
+    try { await zernio(caller, `/accounts/${accountId}?purge=true`, { method: "DELETE" }); }
+    catch (error) {
+      if (!(error instanceof MusaProviderError && error.code === "PROVIDER_NOT_FOUND")) throw error;
+    }
+  }
+  return { version: 1 as const, disconnected: true as const };
 }
 
 const creatorToggle = z.object({ enabled: z.boolean() });
@@ -89,8 +150,8 @@ const creatorResponse = z.object({
   commercialContentTypes: z.array(z.object({ value: tiktokCommercialContent })),
 });
 
-async function readCreatorInfo(connection: SocialConnection, accountId: string) {
-  const raw = await zernio(connection, accountId, "/accounts/" + accountId + "/tiktok/creator-info?mediaType=video");
+async function readCreatorInfo(caller: SocialCaller, accountId: string) {
+  const raw = await zernio(caller, "/accounts/" + accountId + "/tiktok/creator-info?mediaType=video");
   const info = validated(creatorResponse, raw);
   const { allow_comment, allow_duet, allow_stitch } = info.postingLimits.interactionSettings;
   return { version: 1 as const, accountId,
@@ -101,22 +162,25 @@ async function readCreatorInfo(connection: SocialConnection, accountId: string) 
   };
 }
 
-async function verifySocialAccount(connection: SocialConnection, target: SocialTarget) {
-  const accounts = await profileAccounts(connection);
-  const confirmed = await findSocialAccount(connection, target, accounts.find(account => account._id === target.accountId));
-  if (!confirmed?.canPublish) throw new MusaProviderError("RECONNECT_REQUIRED");
+async function ownedAccount(caller: SocialCaller, target: Omit<SocialTarget, "identity">, connectionId?: string) {
+  const profileId = await findProfile(caller);
+  const account = profileId && (!connectionId || profileId === connectionId)
+    ? (await profileAccounts(caller, profileId)).find(item => item._id === target.accountId && item.platform === target.platform)
+    : undefined;
+  if (!account) throw new MusaProviderError("RECONNECT_REQUIRED");
+  return account;
 }
 
-export async function getSocialCreatorInfo(connection: SocialConnection, accountId: string) {
-  const target = requireSocialTarget(connection, "tiktok", accountId);
-  await verifySocialAccount(connection, target);
-  return readCreatorInfo(connection, accountId);
+export async function getSocialCreatorInfo(caller: SocialCaller, accountId: string) {
+  await ownedAccount(caller, { platform: "tiktok", accountId });
+  return readCreatorInfo(caller, accountId);
 }
 
-export async function verifySocialPublication(connection: SocialConnection, target: SocialTarget, input: SocialPublicationInput) {
-  await verifySocialAccount(connection, target);
+export async function verifySocialPublication(caller: SocialCaller, input: SocialPublicationInput) {
+  const account = await ownedAccount(caller, input, input.connectionId);
+  if (!(await describeAccount(caller, account, input.identity)).canPublish) throw new MusaProviderError("RECONNECT_REQUIRED");
   if (input.platform !== "tiktok") return;
-  const info = await readCreatorInfo(connection, target.accountId);
+  const info = await readCreatorInfo(caller, input.accountId);
   const { privacyLevel, commercialContentType, allowComment, allowDuet, allowStitch } = input.tiktok;
   const available = info.interactionSettings;
   if (!info.canPostMore) throw new MusaProviderError("TIKTOK_CREATOR_POST_LIMIT", false, true);
@@ -138,22 +202,21 @@ function readSocialPost(raw: unknown, target: SocialTarget, expectedPostId?: str
   const { post } = validated(socialPost, raw);
   const [match] = post.platforms;
   if (expectedPostId && post._id !== expectedPostId || match.platform !== target.platform || match.accountId !== target.accountId ||
-    target.platform === "facebook" && match.platformSpecificData?.pageId !== undefined && match.platformSpecificData.pageId !== target.pageId)
+    target.platform === "facebook" && match.platformSpecificData?.pageId !== undefined && match.platformSpecificData.pageId !== target.identity)
     throw new MusaProviderError("PROVIDER_ACCOUNT_MISMATCH", true, true);
   return { postId: post._id, status: match.status, mediaId: match.platformPostId ?? null,
     permalink: match.platformPostUrl ?? null, isDraft: match.platformSpecificData?.isDraft === true };
 }
 
-export async function createSocialPost(connection: SocialConnection, target: SocialTarget, input: SocialPublicationInput,
-  publicationId: string, scheduledAt: Date) {
+export async function createSocialPost(caller: SocialCaller, input: SocialPublicationInput, publicationId: string, scheduledAt: Date) {
   const settings = input.platform === "tiktok" ? input.tiktok : null;
-  const raw = await zernio(connection, target.accountId, "/posts", {
+  const raw = await zernio(caller, "/posts", {
     method: "POST", idempotencyKey: publicationId, body: {
       ...(input.caption.length ? { content: input.caption } : {}),
       mediaItems: [{ type: "video", url: input.videoUrl }],
       scheduledFor: scheduledAt.toISOString(), timezone: "UTC",
-      platforms: [{ platform: target.platform, accountId: target.accountId,
-        ...(target.platform === "facebook" ? { platformSpecificData: { contentType: "reel", pageId: target.pageId } } : {}) }],
+      platforms: [{ platform: input.platform, accountId: input.accountId,
+        ...(input.platform === "facebook" ? { platformSpecificData: { contentType: "reel", pageId: input.identity } } : {}) }],
       ...(settings ? { tiktokSettings: {
         privacy_level: settings.privacyLevel, allow_comment: settings.allowComment,
         allow_duet: settings.allowDuet, allow_stitch: settings.allowStitch,
@@ -163,9 +226,9 @@ export async function createSocialPost(connection: SocialConnection, target: Soc
       metadata: { musaPublicationId: publicationId },
     },
   });
-  return readSocialPost(raw, target);
+  return readSocialPost(raw, input);
 }
 
-export async function getSocialPost(connection: SocialConnection, target: SocialTarget, postId: string) {
-  return readSocialPost(await zernio(connection, target.accountId, "/posts/" + postId), target, postId);
+export async function getSocialPost(caller: SocialCaller, target: SocialTarget, postId: string) {
+  return readSocialPost(await zernio(caller, "/posts/" + postId), target, postId);
 }
