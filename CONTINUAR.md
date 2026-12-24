@@ -14,6 +14,14 @@ El pedido del usuario es seguir mejorando mucho la facilidad de uso y el diseño
 
 ## Trabajo terminado
 
+### Menús sin opciones repetidas — 24/12/2026
+
+Pedido de Felipe tras probar el menú de preguntas de Berraz: una opción que ya tocó no debe volver a aparecer. Un mensaje con respuestas rápidas admite `hideChosen` («Opciones ya elegidas → Ocultar las que ya tocó» en el editor). El motor guarda en el contexto del recorrido (`chosen`) el texto de cada opción elegida y la omite en los menús que lo piden, también en otros menús con el mismo texto. Si no queda ninguna, se muestran todas. El simulador hace lo mismo. Commit `568df94`; worker `openreply:worker-8f6d040e-opciones-568df94`. El registro de la tarea quedó en la PC madre, fuera del repositorio.
+
+### Apertura tal cual y nombres limpios — 21/12/2026
+
+La apertura sin seguimiento confirmado va con su texto, sin agregar «Respondé … para continuar». Los campos de nombre guardan sólo el nombre, sin «mi nombre es» ni frases parecidas. Commit `5f32cb5`.
+
 ### Rediseño integral de UX/UI
 
 La interfaz usa ahora superficies claras, grafito, bordes suaves y colores de estado sobrios. Se renovaron navegación, dashboard, campañas, métricas, bandeja, contactos, ajustes, editor de flujos, plantillas públicas y acceso. La barra lateral agrupa las secciones y permite buscar páginas/acciones con Ctrl/⌘ + K. El editor conserva el lienzo libre y agrega acceso directo a pasos con encuadre automático del seleccionado.
