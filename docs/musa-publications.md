@@ -32,7 +32,9 @@ the server holds only `ZERNIO_API_KEY` and the bridge token (see `.env.example`)
   Repeating it is harmless.
 - `GET /social/accounts/{accountId}/creator-info` reports the options of the client's
   TikTok account. MUSA collects the selected options and consent for the actual
-  video and caption before scheduling.
+  video and caption before scheduling. `PUBLIC_TO_EVERYONE` is the only audience
+  reported: accounts connected today go through TikTok's Business app, which
+  refuses the others. The list is empty for a private account.
 - `PUT /social/publications/{uuid}` submits one due publication, bound to the
   connection, account, identity and platform. If any of them changed since MUSA
   pinned it, the receipt fails with `RECONNECT_REQUIRED` and nothing is sent.
@@ -44,7 +46,10 @@ the server holds only `ZERNIO_API_KEY` and the bridge token (see `.env.example`)
   from the HTTPS URLs in the request.
 - `GET /social/publications/{uuid}` reads a receipt saved for the same business and
   can reconcile a known Zernio post. The request never creates a post. The receipt
-  becomes published once the provider confirms the native media ID.
+  becomes published once the provider confirms the native media ID. TikTok gives a
+  video's number and link minutes after publishing it, so the receipt stays
+  processing meanwhile. The pause between checks grows from 30 seconds to 5 minutes,
+  and the receipt becomes uncertain after 24 hours.
 
 This uses the existing application database after applying the additive migration.
 Instagram publishing is described in the following sections.
