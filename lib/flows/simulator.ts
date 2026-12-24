@@ -1,4 +1,4 @@
-import type { FlowDefinition, FlowNode, FlowConditionRule, FlowInputData, FlowButton } from "./definition";
+import { rememberFlowChoice, visibleQuickReplies, type FlowDefinition, type FlowNode, type FlowConditionRule, type FlowInputData, type FlowButton } from "./definition";
 import { compareFlowValue, parseFlowAnswer, renderFlowText } from "./runtime-values";
 import { formatDelayDuration } from "./duration";
 import { openingFallbackText } from "./opening-message";
@@ -10,6 +10,8 @@ export interface SimulationState {
   events: SimulationEvent[]; fields: Record<string, string>; tags: string[]; nodeId: string | null;
   waiting: "message" | "input" | "delay" | null; finished: boolean; hasSentOpening: boolean;
   windowMinutesRemaining: number | null; attempts: number; steps: number;
+  /** Opciones ya elegidas en el recorrido, como en el motor. */
+  chosen?: string[];
 }
 export function simulationRuleMatches(rule: FlowConditionRule, fields: Record<string, string>, tags: string[]): boolean {
   const actual = rule.field === "tag" ? tags.some((tag) => tag.toLowerCase() === rule.value?.toLowerCase()) ? rule.value : undefined : fields[rule.field];
@@ -40,7 +42,7 @@ export function advanceSimulation(definition: FlowDefinition, previous: Simulati
         if (state.hasSentOpening && (state.windowMinutesRemaining === null || state.windowMinutesRemaining <= 0)) { add(state, "warning", "La ventana de 24 horas está cerrada. Este mensaje no se enviaría.", node.id); state.finished = true; break; }
         const openingButton = !state.hasSentOpening ? node.data.buttons.find((button) => button.kind === "continue") : undefined;
         const textOpening = openingButton && state.fields.follows !== "true";
-        const visibleButtons = textOpening ? [] : [...node.data.buttons, ...(node.data.quickReplies || [])];
+        const visibleButtons = textOpening ? [] : [...node.data.buttons, ...visibleQuickReplies(node.data, state.chosen)];
         for (const block of node.data.blocks) {
           const text = block.type === "text" ? personalize(block.text, state.fields) : block.name || block.type;
           add(state, "bot", textOpening && block.type === "text" ? openingFallbackText(text) : text, node.id, block.type === "text" ? undefined : block);
@@ -104,6 +106,7 @@ export function respondSimulation(definition: FlowDefinition, previous: Simulati
     add(state, "user", button?.label || response.text || "Continuar", node.id); state.windowMinutesRemaining = 1440; state.fields.last_input = response.text || button?.label || "";
     const handle = button ? `button.${button.id}` : definition.edges.some((edge) => edge.source === node.id && edge.sourceHandle === "next") ? "next" : continues.length === 1 ? `button.${continues[0].id}` : "";
     if (!handle) { add(state, "warning", "Elegí una de las opciones para continuar este recorrido.", node.id); return state; }
+    if (button) state.chosen = rememberFlowChoice(state.chosen, button.label);
     state.waiting = null; next(definition, state, node, handle);
   }
   return advanceSimulation(definition, state);

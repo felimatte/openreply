@@ -62,6 +62,7 @@ Un mensaje admite varios bloques de texto y archivos. Los botones y las respuest
 
 - Hasta tres botones por mensaje, con títulos de hasta 20 caracteres. Pueden continuar el flujo o abrir una dirección HTTPS.
 - Hasta once respuestas rápidas en el editor, todas para continuar el flujo.
+- **Opciones ya elegidas**: con «Ocultar las que ya tocó», el mensaje no vuelve a mostrar una respuesta rápida que la persona eligió antes en el mismo recorrido, en ese menú o en otro con el mismo texto. Sirve para menús de preguntas que vuelven a aparecer. Si no queda ninguna, se muestran todas. Escribir el título de una opción oculta sigue funcionando.
 - Texto de hasta 1000 bytes UTF-8 por bloque. Los emojis y las letras con acento pueden ocupar varios bytes.
 - El texto con botones también debe tener como máximo 640 caracteres. Dividí un texto extenso en mensajes anteriores y dejá el último con los botones.
 
