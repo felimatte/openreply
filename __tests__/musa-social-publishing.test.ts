@@ -293,6 +293,8 @@ describe("MUSA Facebook and TikTok publications", () => {
   it.each([
     ["a photo", { format: "image", caption: "Una foto", mediaItems: [photo("one")] }, {}],
     ["a carousel", { format: "carousel", caption: "Varias", mediaItems: [photo("one"), photo("two")] }, {}],
+    ["ten photos with long signed addresses", { format: "carousel", caption: "ñ".repeat(2200),
+      mediaItems: Array.from({ length: 10 }, (_, i) => photo(i + "a".repeat(1900))) }, {}],
     ["a photo story", { format: "story", mediaItems: [photo("one")] }, { contentType: "story" }],
     ["a video story", { format: "story" }, { contentType: "story" }],
   ])("publishes %s on the pinned Page, in order", async (_shape, content, contentType) => {

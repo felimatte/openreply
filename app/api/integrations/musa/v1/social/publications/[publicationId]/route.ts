@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 20;
 
 type Context = { params: Promise<{ publicationId: string }> };
-const MAX_BODY = 16_000;
+const MAX_BODY = 40_000;
 
 async function publicationId(context: Context) {
   const id = z.uuid().safeParse((await context.params).publicationId);
