@@ -10,6 +10,7 @@ const LEASE_MS = 30_000;
 const CREATE_RETRY_MS = 23 * 60 * 60_000;
 const CONFIRMATION_MS = 24 * 60 * 60_000;
 const RETRY_DELAY_MS = 30_000;
+const MAX_RETRY_DELAY_MS = 5 * 60_000;
 const RETRY_STATUS = "processing";
 type ReceiptStatus = "processing" | "published" | "failed" | "uncertain";
 type RemotePost = Awaited<ReturnType<typeof getSocialPost>>;
@@ -72,8 +73,10 @@ async function saveUnderLease(row: MusaSocialPublication, token: string, data: U
   });
 }
 
-function pending(now: Date, errorCode: string | null = null) {
-  return { status: RETRY_STATUS, errorCode, nextAttemptAt: new Date(now.getTime() + RETRY_DELAY_MS) };
+/** A network can take hours to finish a video, so the pause between checks grows with the time already waited. */
+function pending(now: Date, since = now, errorCode: string | null = null) {
+  const delay = Math.min(Math.max((now.getTime() - since.getTime()) / 10, RETRY_DELAY_MS), MAX_RETRY_DELAY_MS);
+  return { status: RETRY_STATUS, errorCode, nextAttemptAt: new Date(now.getTime() + delay) };
 }
 
 function terminal(status: Exclude<ReceiptStatus, "processing">, errorCode: string | null) {
@@ -90,7 +93,7 @@ function postUpdate(remote: RemotePost, now: Date, confirmationSince: Date): Upd
     return { ...reference, ...terminal("failed", "PROVIDER_PUBLICATION_FAILED") };
   if (now.getTime() - confirmationSince.getTime() >= CONFIRMATION_MS)
     return { ...reference, ...terminal("uncertain", "PUBLICATION_CONFIRMATION_REQUIRED") };
-  return { ...reference, ...pending(now) };
+  return { ...reference, ...pending(now, confirmationSince) };
 }
 
 async function readProviderReceipt(caller: SocialCaller, row: MusaSocialPublication, now: Date): Promise<Updates> {
@@ -102,7 +105,7 @@ async function readProviderReceipt(caller: SocialCaller, row: MusaSocialPublicat
     if (!(error instanceof MusaProviderError)) throw error;
     if (row.status === "uncertain" || now.getTime() - row.attemptStartedAt.getTime() >= CONFIRMATION_MS)
       return { ...terminal("uncertain", "PUBLICATION_CONFIRMATION_REQUIRED"), nextAttemptAt: pending(now).nextAttemptAt };
-    return pending(now, error.code);
+    return pending(now, row.attemptStartedAt, error.code);
   }
 }
 
@@ -123,7 +126,7 @@ async function sendToProvider(caller: SocialCaller, row: MusaSocialPublication, 
     return postUpdate(await createSocialPost(caller, input, row.publicationId, scheduledAt), now, started);
   } catch (error) {
     if (!(error instanceof MusaProviderError)) throw error;
-    if (error.ambiguous || error.retryable) return pending(now, error.code);
+    if (error.ambiguous || error.retryable) return pending(now, started ?? now, error.code);
     // The first call can fail definitively. A rejection on replay cannot erase an earlier unconfirmed attempt.
     return row.attemptStartedAt ? terminal("uncertain", "PUBLICATION_CONFIRMATION_REQUIRED") : terminal("failed", error.code);
   }

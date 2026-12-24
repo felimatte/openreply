@@ -150,12 +150,15 @@ const creatorResponse = z.object({
   commercialContentTypes: z.array(z.object({ value: tiktokCommercialContent })),
 });
 
+// Every account connected today goes through TikTok's Business app, which only publishes videos to everyone.
+const videoPrivacy = "PUBLIC_TO_EVERYONE";
+
 async function readCreatorInfo(caller: SocialCaller, accountId: string) {
   const raw = await zernio(caller, "/accounts/" + accountId + "/tiktok/creator-info?mediaType=video");
   const info = validated(creatorResponse, raw);
   const { allow_comment, allow_duet, allow_stitch } = info.postingLimits.interactionSettings;
   return { version: 1 as const, accountId,
-    privacyLevels: info.privacyLevels.map(({ value }) => value),
+    privacyLevels: info.privacyLevels.map(({ value }) => value).filter(value => value === videoPrivacy),
     interactionSettings: { allowComment: allow_comment.enabled, allowDuet: allow_duet.enabled, allowStitch: allow_stitch.enabled },
     canPostMore: info.creator.canPostMore, maxVideoDurationSec: info.postingLimits.maxVideoDurationSec,
     commercialContentTypes: info.commercialContentTypes.map(({ value }) => value),
@@ -184,7 +187,7 @@ export async function verifySocialPublication(caller: SocialCaller, input: Socia
   const { privacyLevel, commercialContentType, allowComment, allowDuet, allowStitch } = input.tiktok;
   const available = info.interactionSettings;
   if (!info.canPostMore) throw new MusaProviderError("TIKTOK_CREATOR_POST_LIMIT", false, true);
-  if (!info.privacyLevels.includes(privacyLevel) || !info.commercialContentTypes.includes(commercialContentType) ||
+  if (!info.privacyLevels.some(level => level === privacyLevel) || !info.commercialContentTypes.includes(commercialContentType) ||
     allowComment && !available.allowComment || allowDuet && !available.allowDuet || allowStitch && !available.allowStitch)
     throw new MusaProviderError("TIKTOK_CREATOR_OPTIONS_CHANGED");
 }
@@ -193,10 +196,13 @@ const socialPost = z.object({ post: z.object({
   _id: zernioId,
   platforms: z.array(z.object({
     platform: z.string(), accountId: idOrAccount, status: z.string(),
-    platformPostId: socialId.nullish(), platformPostUrl: musaPublicMediaUrl.nullish(),
+    platformPostId: z.string().nullish(), platformPostUrl: musaPublicMediaUrl.nullish().catch(null),
     platformSpecificData: z.object({ isDraft: z.boolean().optional(), pageId: z.string().optional() }).optional(),
   })).length(1),
 }) });
+
+// TikTok reveals a video's number minutes after publishing it. Until then its place can hold the ID of the upload.
+const publishedId = { facebook: socialId, tiktok: z.string().regex(/^[0-9]{1,30}$/) };
 
 function readSocialPost(raw: unknown, target: SocialTarget, expectedPostId?: string) {
   const { post } = validated(socialPost, raw);
@@ -204,7 +210,7 @@ function readSocialPost(raw: unknown, target: SocialTarget, expectedPostId?: str
   if (expectedPostId && post._id !== expectedPostId || match.platform !== target.platform || match.accountId !== target.accountId ||
     target.platform === "facebook" && match.platformSpecificData?.pageId !== undefined && match.platformSpecificData.pageId !== target.identity)
     throw new MusaProviderError("PROVIDER_ACCOUNT_MISMATCH", true, true);
-  return { postId: post._id, status: match.status, mediaId: match.platformPostId ?? null,
+  return { postId: post._id, status: match.status, mediaId: publishedId[target.platform].safeParse(match.platformPostId).data ?? null,
     permalink: match.platformPostUrl ?? null, isDraft: match.platformSpecificData?.isDraft === true };
 }
 

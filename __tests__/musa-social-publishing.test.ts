@@ -39,7 +39,8 @@ const photo = (name: string) => ({ type: "image", url: `https://media.example.te
 const facebookAccount = { _id: facebookId, platform: "facebook", profileId: { _id: profileId }, username: "fb-user", isActive: true };
 const tiktokAccount = { _id: tiktokId, platform: "tiktok", profileId, platformUserId: tiktokUser, username: "cocinando", isActive: true };
 const creator = {
-  creator: { canPostMore: true }, privacyLevels: [{ value: "PUBLIC_TO_EVERYONE" }],
+  creator: { canPostMore: true }, privacyLevels: [{ value: "PUBLIC_TO_EVERYONE" }, { value: "MUTUAL_FOLLOW_FRIENDS" },
+    { value: "SELF_ONLY" }],
   postingLimits: { maxVideoDurationSec: 120, interactionSettings: {
     allow_comment: { enabled: true }, allow_duet: { enabled: false }, allow_stitch: { enabled: false },
   } },
@@ -258,7 +259,7 @@ describe("MUSA social connections, one Zernio profile per client", () => {
     expect((await deleteAccount(request("DELETE"), account("../profiles"))).status).toBe(400);
   });
 
-  it("reads creator options without defaults, and only for the client's TikTok", async () => {
+  it("reads creator options without defaults or audiences TikTok would refuse, and only for the client's TikTok", async () => {
     const response = await getCreator(request(), account(tiktokId));
     expect(await response.json()).toEqual({ version: 1, accountId: tiktokId,
       privacyLevels: ["PUBLIC_TO_EVERYONE"], commercialContentTypes: ["none", "brand_organic"],
@@ -330,18 +331,33 @@ describe("MUSA Facebook and TikTok publications", () => {
       privacy_level: "PUBLIC_TO_EVERYONE", allow_comment: false, allow_duet: false, allow_stitch: false,
       content_preview_confirmed: true, express_consent_given: true, commercialContentType: "none",
     });
+    for (const uploadId of ["v_pub_url~v2-1.7462617259000", "v_pub_url_7462617259000"]) {
+      releaseDelay();
+      mockRemotePost = providerPost("tiktok", tiktokId, "published", uploadId, "");
+      expect(await (await GET(request(), route)).json()).toMatchObject({ status: "processing", mediaId: null, errorCode: null });
+    }
     releaseDelay();
     mockRemotePost = providerPost("tiktok", tiktokId, "published", "7462617259000");
     expect(await (await GET(request(), route)).json()).toMatchObject({ status: "published", mediaId: "7462617259000" });
     expect(upstreamPosts()).toHaveLength(1);
 
     releaseDelay();
-    mockRemotePost = providerPost("tiktok", tiktokId, "published", "unrelated-native-id", "https://www.tiktok.com/@other/video/123");
+    mockRemotePost = providerPost("tiktok", tiktokId, "published", "7462617259999", "https://www.tiktok.com/@other/video/7462617259999");
     expect(await (await GET(request(), route)).json()).toMatchObject({ status: "published", mediaId: "7462617259000", permalink: null });
     releaseDelay();
     mockRemotePost = providerPost("tiktok", tiktokId, "published", "7462617259000", "https://www.tiktok.com/@cocinando/video/7462617259000");
     expect(await (await GET(request(), route)).json()).toMatchObject({ status: "published", mediaId: "7462617259000",
       permalink: "https://www.tiktok.com/@cocinando/video/7462617259000" });
+  });
+
+  it("checks less often the longer a network takes to finish", async () => {
+    mockRemotePost = providerPost("tiktok", tiktokId, "uploading");
+    expect(await (await PUT(request("PUT", tikTokPayload), route)).json()).toMatchObject({ status: "processing", retryAfterSeconds: 30 });
+    for (const [minutes, seconds] of [[10, 60], [180, 300]]) {
+      releaseDelay();
+      if (row) row.attemptStartedAt = new Date(Date.now() - minutes * 60_000);
+      expect(await (await GET(request(), route)).json()).toMatchObject({ status: "processing", retryAfterSeconds: seconds });
+    }
   });
 
   it("replays an ambiguous timeout with the identical provider URL, timestamp, body and UUID", async () => {
@@ -386,6 +402,14 @@ describe("MUSA Facebook and TikTok publications", () => {
     change();
     expect(await (await PUT(request("PUT", payload), route)).json()).toMatchObject({
       status: "failed", errorCode: "RECONNECT_REQUIRED",
+    });
+    expect(upstreamPosts()).toHaveLength(0);
+  });
+
+  it("fails without publishing when TikTok would refuse the audience", async () => {
+    const payload = { ...tikTokPayload, tiktok: { ...tikTokPayload.tiktok, privacyLevel: "SELF_ONLY" } };
+    expect(await (await PUT(request("PUT", payload), route)).json()).toMatchObject({
+      status: "failed", errorCode: "TIKTOK_CREATOR_OPTIONS_CHANGED",
     });
     expect(upstreamPosts()).toHaveLength(0);
   });
