@@ -8,7 +8,7 @@ import { createInstagramContext, getUserFollowStatus, sendCommentReply, MetaApiE
 import { ZernioApiError, ZernioDeliveryUnconfirmedError } from "@/lib/zernio/client";
 import { reserveDMSlot, releaseDMSlot } from "@/lib/utils/rate-limiter";
 import { reserveWorkspaceDMSend, releaseWorkspaceDMReservation } from "@/lib/billing/usage";
-import { parseFlowDefinition, type FlowDefinition, type FlowNode } from "./definition";
+import { parseFlowDefinition, rememberFlowChoice, visibleQuickReplies, type FlowDefinition, type FlowNode } from "./definition";
 import { sendFlowMediaMessage, sendFlowTextMessage } from "./media";
 import { executeFlowHttpAction, FlowHttpActionError } from "./http-action";
 import { buildFlowTrackedUrl } from "./tracking";
@@ -26,6 +26,8 @@ type RunContext = {
   waitStartedAt?: number; waitNodeId?: string; waitVisit?: number; waitDefaultPort?: string;
   inputAttempts?: number; retryInput?: boolean; goals?: string[];
   publicReplies?: string[];
+  /** Opciones que la persona ya eligió en este recorrido (texto normalizado). */
+  chosen?: string[];
 };
 type EffectResult = { status: "CLAIMED" | "SENT" | "FAILED"; result?: unknown; startedAt?: number };
 type StepOutput = { effects?: Record<string, EffectResult>; port?: string; waiting?: boolean; visitCounted?: boolean; openingMode?: "button" | "text" };
@@ -264,7 +266,7 @@ async function sendMessageNode(run: LoadedRun, node: Extract<FlowNode, { type: "
   const buttons = await Promise.all(data.buttons.map(async (button) => button.kind === "url"
     ? { type: "url" as const, title: button.label, url: await buildFlowTrackedUrl({ runId: run.id, nodeId: node.id, buttonId: button.id, url: renderFlowText(button.url ?? "", values) }) }
     : { type: "postback" as const, title: button.label, payload: flowButtonPayload({ runId: run.id, nodeId: node.id, visit: step.visit, buttonId: button.id }) }));
-  const quickReplies = data.quickReplies?.map((button) => ({ content_type: "text" as const, title: button.label, payload: flowButtonPayload({ runId: run.id, nodeId: node.id, visit: step.visit, buttonId: button.id }) }));
+  const quickReplies = visibleQuickReplies(data, ctx.chosen).map((button) => ({ content_type: "text" as const, title: button.label, payload: flowButtonPayload({ runId: run.id, nodeId: node.id, visit: step.visit, buttonId: button.id }) }));
   for (let i = 0; i < data.blocks.length; i++) {
     const block = data.blocks[i];
     const renderedText = block.type === "text" ? renderFlowText(block.text, values) : undefined;
@@ -536,6 +538,7 @@ async function handleInbound(input: Inbound): Promise<boolean> {
           const selected = reference ? buttons.find((button) => button.id === reference.buttonId) : buttons.find((button) => button.label.trim().toLowerCase() === input.text?.trim().toLowerCase());
           const port = selected ? `button.${selected.id}` : !reference ? ctx.waitDefaultPort : undefined;
           if (port) { nextId = targetFor(definition, node.id, port); status = nextId ? "RUNNING" : "COMPLETED"; consumeWait = true; }
+          if (port && selected) ctx.chosen = rememberFlowChoice(ctx.chosen, selected.label);
         } else if (referenceValid && node.type === "input") {
           let answer = input.text ?? "";
           const optionIndex = reference?.buttonId.match(/^option_(\d+)$/)?.[1];

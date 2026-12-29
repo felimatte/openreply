@@ -560,6 +560,47 @@ describe("persistent flow executor", () => {
     expect(fixtures.runs[0].status).toBe("WAITING"); expect((fixtures.runs[0].context as Row).waitVisit).toBe(1);
   });
 
+  it("hides quick replies the person already chose when the message asks for it", async () => {
+    const options = [{ id: "precio", label: "💰 Precio", kind: "continue" as const }, { id: "fotos", label: "📸 Fotos", kind: "continue" as const }];
+    const menu = node("menu", "message", { blocks: [{ type: "text", text: "¿Qué querés saber?" }], buttons: [], quickReplies: options, hideChosen: true });
+    const again = node("again", "message", { blocks: [{ type: "text", text: "¿Algo más?" }], buttons: [], quickReplies: [...options, { id: "nada", label: "👋 Nada más", kind: "continue" }], hideChosen: true });
+    const plain = node("plain", "message", { blocks: [{ type: "text", text: "Repaso" }], buttons: [], quickReplies: options });
+    const graph = definition([menu, message("price", "USD 900.000"), again, plain]);
+    graph.edges = [graph.edges[0], graph.edges[1],
+      { id: "menu_price", source: "menu", sourceHandle: "button.precio", target: "price" }, { id: "menu_photos", source: "menu", sourceHandle: "button.fotos", target: "end" },
+      { id: "price_again", source: "price", sourceHandle: "next", target: "again" },
+      { id: "again_price", source: "again", sourceHandle: "button.precio", target: "plain" }, { id: "again_photos", source: "again", sourceHandle: "button.fotos", target: "plain" }, { id: "again_done", source: "again", sourceHandle: "button.nada", target: "end" },
+      { id: "plain_end", source: "plain", sourceHandle: "button.precio", target: "end" }];
+    const id = await start(graph); await executeFlowRun(id); await reply(id);
+    const titles = () => fixtures.sendText.mock.calls.at(-1)?.[0].quickReplies?.map((item: { title: string }) => item.title);
+    expect(titles()).toEqual(["💰 Precio", "📸 Fotos"]);
+    const tap = async (index: number, mid: string) => {
+      const chosen = fixtures.sendText.mock.calls.at(-1)?.[0].quickReplies[index];
+      await handleFlowMessage({ instagramAccountId: "ig", userId: "user", messageId: mid, text: chosen.title, quickReplyPayload: chosen.payload, timestamp: Date.now() });
+      await executeFlowRun(id);
+    };
+    await tap(0, "tap_price");
+    expect(fixtures.sendText.mock.calls.at(-1)?.[0].text).toBe("¿Algo más?");
+    expect(titles()).toEqual(["📸 Fotos", "👋 Nada más"]);
+    expect((fixtures.runs[0].context as Row).chosen).toEqual(["💰 precio"]);
+    await tap(0, "tap_photos");
+    // Without the option, a later menu shows every reply again.
+    expect(fixtures.sendText.mock.calls.at(-1)?.[0].text).toBe("Repaso");
+    expect(titles()).toEqual(["💰 Precio", "📸 Fotos"]);
+  });
+
+  it("shows every quick reply again when all of them were already chosen", async () => {
+    const options = [{ id: "precio", label: "💰 Precio", kind: "continue" as const }];
+    const menu = node("menu", "message", { blocks: [{ type: "text", text: "¿Qué querés saber?" }], buttons: [], quickReplies: options, hideChosen: true });
+    const graph = definition([menu]);
+    graph.edges = [graph.edges[0], graph.edges[1], { id: "loop", source: "menu", sourceHandle: "button.precio", target: "menu" }];
+    const id = await start(graph); await executeFlowRun(id); await reply(id);
+    const first = fixtures.sendText.mock.calls.at(-1)?.[0].quickReplies[0];
+    await handleFlowMessage({ instagramAccountId: "ig", userId: "user", messageId: "tap", text: first.title, quickReplyPayload: first.payload, timestamp: Date.now() });
+    await executeFlowRun(id);
+    expect(fixtures.sendText.mock.calls.at(-1)?.[0].quickReplies.map((item: { title: string }) => item.title)).toEqual(["💰 Precio"]);
+  });
+
   it("does not open the messaging window when the event has no original timestamp", async () => {
     const id = await start(); await executeFlowRun(id);
     await handleFlowMessage({ instagramAccountId: "ig", userId: "user", messageId: "undated", text: "SI" });

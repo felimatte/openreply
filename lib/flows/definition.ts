@@ -6,7 +6,7 @@ export type FlowNodeType = "start" | "message" | "input" | "condition" | "delay"
 export type FlowMediaType = "image" | "video" | "audio" | "pdf";
 export type FlowMessageBlock = { type: "text"; text: string } | { type: FlowMediaType; url: string; name?: string };
 export interface FlowButton { id: string; label: string; kind: "continue" | "url"; url?: string }
-export interface FlowMessageData { blocks: FlowMessageBlock[]; buttons: FlowButton[]; quickReplies?: FlowButton[] }
+export interface FlowMessageData { blocks: FlowMessageBlock[]; buttons: FlowButton[]; quickReplies?: FlowButton[]; hideChosen?: boolean }
 export interface FlowInputData {
   prompt: string; inputType: "email" | "phone" | "text" | "number" | "choice";
   fieldKey: string; retryMessage: string; maxAttempts: number; timeoutMinutes: number; options?: string[];
@@ -30,6 +30,23 @@ export interface FlowDefinition {
   viewport?: { x: number; y: number; zoom: number };
 }
 export interface FlowIssue { nodeId?: string; message: string }
+
+const MAX_CHOSEN = 40;
+/** Clave de una opción elegida: el mismo texto en otro menú del recorrido es la misma opción. */
+export function flowChoiceKey(label: string): string { return label.trim().toLocaleLowerCase("es"); }
+/** Agrega una opción a las elegidas del recorrido, sin repetir y con un tope. */
+export function rememberFlowChoice(chosen: readonly string[] | undefined, label: string): string[] {
+  const key = flowChoiceKey(label);
+  const previous = (chosen ?? []).filter((item) => item !== key);
+  return key ? [...previous, key].slice(-MAX_CHOSEN) : previous;
+}
+/** Respuestas rápidas que se muestran. Con `hideChosen`, sin las ya elegidas; si no queda ninguna, todas. */
+export function visibleQuickReplies(data: Pick<FlowMessageData, "quickReplies" | "hideChosen">, chosen: readonly string[] | undefined): FlowButton[] {
+  const all = data.quickReplies ?? [];
+  if (!data.hideChosen || !chosen?.length) return all;
+  const visible = all.filter((button) => !chosen.includes(flowChoiceKey(button.label)));
+  return visible.length ? visible : all;
+}
 export interface FlowValidationResult { valid: boolean; issues: FlowIssue[] }
 
 const id = z.string().min(1).max(80).regex(/^[a-zA-Z0-9_-]+$/, "El identificador contiene caracteres no permitidos.");
@@ -48,7 +65,7 @@ const block = z.discriminatedUnion("type", [
 ]);
 const nodeSchema = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("start"), data: z.object({}) }),
-  z.object({ ...base, type: z.literal("message"), data: z.object({ blocks: z.array(block).min(1).max(10), buttons: z.array(button).max(3), quickReplies: z.array(button).max(11).optional() }) }),
+  z.object({ ...base, type: z.literal("message"), data: z.object({ blocks: z.array(block).min(1).max(10), buttons: z.array(button).max(3), quickReplies: z.array(button).max(11).optional(), hideChosen: z.boolean().optional() }) }),
   z.object({ ...base, type: z.literal("input"), data: z.object({ prompt: z.string().min(1).max(1000), inputType: z.enum(["email", "phone", "text", "number", "choice"]), fieldKey, retryMessage: z.string().max(1000), maxAttempts: z.number().int().min(1).max(5), timeoutMinutes: z.number().int().min(1).max(10080), options: z.array(z.string().min(1).max(20)).max(10).optional() }) }),
   z.object({ ...base, type: z.literal("condition"), data: z.object({ rules: z.array(z.object({ field: z.string().min(1).max(100), operator: z.enum(["equals", "not_equals", "contains", "exists", "not_exists", "greater_than", "less_than"]), value: z.string().max(1000).optional() })).min(1).max(20), match: z.enum(["all", "any"]) }) }),
   z.object({ ...base, type: z.literal("delay"), data: z.object({ minutes: z.number().min(0).max(MAX_DELAY_MINUTES), unit: z.enum(["seconds", "minutes", "hours"]).optional(), until: z.string().datetime({ offset: true }).optional() }) }),

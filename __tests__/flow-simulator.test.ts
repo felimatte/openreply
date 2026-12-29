@@ -36,6 +36,24 @@ function withOpeningButton(definition: FlowDefinition): FlowDefinition {
 }
 
 describe("flow simulator", () => {
+  it("hides quick replies already chosen in the run like the engine", () => {
+    const definition = createDefaultFlow();
+    const options = [{ id: "precio", label: "💰 Precio", kind: "continue" as const }, { id: "fotos", label: "📸 Fotos", kind: "continue" as const }];
+    definition.nodes.push(
+      { id: "menu", label: "Menú", type: "message", position: { x: 1, y: 1 }, data: { blocks: [{ type: "text", text: "¿Qué querés saber?" }], buttons: [], quickReplies: options, hideChosen: true } },
+      { id: "price", label: "Precio", type: "message", position: { x: 1, y: 2 }, data: { blocks: [{ type: "text", text: "USD 900.000" }], buttons: [] } },
+    );
+    const opening = definition.edges.find((edge) => edge.source === "opening");
+    if (!opening) throw new Error("Missing opening edge");
+    opening.target = "menu";
+    definition.edges.push({ id: "menu_price", source: "menu", sourceHandle: "button.precio", target: "price" }, { id: "price_menu", source: "price", sourceHandle: "next", target: "menu" }, { id: "menu_photos", source: "menu", sourceHandle: "button.fotos", target: "end" });
+    let state = respondSimulation(definition, startSimulation(definition), { text: "SI" });
+    expect(state.events.at(-1)?.buttons?.map((button) => button.label)).toEqual(["💰 Precio", "📸 Fotos"]);
+    state = respondSimulation(definition, state, { handle: "button.precio" });
+    expect(state.events.at(-1)?.text).toBe("¿Qué querés saber?");
+    expect(state.events.at(-1)?.buttons?.map((button) => button.label)).toEqual(["📸 Fotos"]);
+  });
+
   it("waits for user interaction before sending a second message from a comment", () => {
     const definition = createDefaultFlow();
     const state = startSimulation(definition);
