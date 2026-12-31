@@ -1,6 +1,6 @@
 CREATE TABLE "MusaSocialPublication" (
     "publicationId" UUID NOT NULL,
-    "businessId" UUID NOT NULL,
+    "workspaceId" TEXT NOT NULL,
     "connectionId" TEXT NOT NULL,
     "accountId" TEXT NOT NULL,
     "platform" TEXT NOT NULL,

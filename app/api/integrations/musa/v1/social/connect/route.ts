@@ -8,7 +8,7 @@ export const maxDuration = 20;
 
 export async function POST(request: Request) {
   try {
-    const caller = requireSocialCaller(request);
+    const caller = await requireSocialCaller(request);
     const input = socialConnectInput.safeParse(await request.json().catch(() => null));
     if (!input.success) throw new MusaIntegrationError(400, "INVALID_PAYLOAD", "Choose Facebook or TikTok and a valid return address.");
     return musaJson(await startSocialConnection(caller, input.data));

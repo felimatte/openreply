@@ -920,10 +920,10 @@ model MusaSchedulerGrant {
   @@index([accountId])
 }
 
-/// Delivery audit for the pilot Facebook/TikTok targets granted to a MUSA business.
+/// Durable Facebook and TikTok receipt, retained after revoking a MUSA connection.
 model MusaSocialPublication {
   publicationId       String   @id @db.Uuid
-  businessId          String   @db.Uuid
+  workspaceId         String
   connectionId        String
   accountId           String
   platform            String

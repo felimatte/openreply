@@ -8,7 +8,7 @@ export const maxDuration = 15;
 
 export async function GET(request: Request) {
   try {
-    return musaJson(await listSocialAccounts(requireSocialCaller(request)));
+    return musaJson(await listSocialAccounts(await requireSocialCaller(request)));
   } catch (error) {
     return musaErrorResponse(toSocialError(error));
   }

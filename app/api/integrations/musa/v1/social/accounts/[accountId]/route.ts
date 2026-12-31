@@ -8,7 +8,7 @@ export const maxDuration = 15;
 
 export async function DELETE(request: Request, context: { params: Promise<{ accountId: string }> }) {
   try {
-    const caller = requireSocialCaller(request);
+    const caller = await requireSocialCaller(request);
     const accountId = zernioId.safeParse((await context.params).accountId);
     if (!accountId.success) throw new MusaIntegrationError(400, "INVALID_ACCOUNT_ID", "A valid account ID is required.");
     return musaJson(await disconnectSocialAccount(caller, accountId.data));

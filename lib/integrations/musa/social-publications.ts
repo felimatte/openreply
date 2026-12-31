@@ -28,13 +28,13 @@ function receiptTarget(row: MusaSocialPublication): SocialTarget {
 }
 
 async function findReceipt(caller: SocialCaller, publicationId: string) {
-  const row = await prisma.musaSocialPublication.findFirst({ where: { publicationId, businessId: caller.businessId } });
+  const row = await prisma.musaSocialPublication.findFirst({ where: { publicationId, workspaceId: caller.workspaceId } });
   if (!row) throw new MusaIntegrationError(404, "PUBLICATION_NOT_FOUND", "Publication not found.");
   return row;
 }
 
 async function ensureReceipt(caller: SocialCaller, publicationId: string, input: SocialPublicationInput) {
-  const scope = { publicationId, businessId: caller.businessId };
+  const scope = { publicationId, workspaceId: caller.workspaceId };
   const payloadHash = socialPayloadHash(input);
   let row = await prisma.musaSocialPublication.findFirst({ where: scope });
   if (!row) {
@@ -57,7 +57,7 @@ async function ensureReceipt(caller: SocialCaller, publicationId: string, input:
 async function acquireLease(row: MusaSocialPublication, now: Date) {
   const token = randomUUID();
   const result = await prisma.musaSocialPublication.updateMany({
-    where: { publicationId: row.publicationId, businessId: row.businessId, status: row.status,
+    where: { publicationId: row.publicationId, workspaceId: row.workspaceId, status: row.status,
       providerPostId: row.providerPostId, updatedAt: row.updatedAt,
       AND: [{ OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }] },
         { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] }] },
@@ -68,7 +68,7 @@ async function acquireLease(row: MusaSocialPublication, now: Date) {
 
 async function saveUnderLease(row: MusaSocialPublication, token: string, data: Updates) {
   return prisma.musaSocialPublication.updateMany({
-    where: { publicationId: row.publicationId, businessId: row.businessId, leaseToken: token },
+    where: { publicationId: row.publicationId, workspaceId: row.workspaceId, leaseToken: token },
     data,
   });
 }

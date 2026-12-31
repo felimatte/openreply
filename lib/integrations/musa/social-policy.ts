@@ -1,5 +1,8 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import { z } from "zod";
+import { prisma } from "@/lib/db/client";
+import { decryptToken } from "@/lib/meta/oauth";
+import { requireMusaConnection } from "./auth";
 import { MusaIntegrationError } from "./errors";
 import { musaMediaItem, musaPublicMediaUrl } from "./publications-policy";
 
@@ -42,29 +45,19 @@ export type SocialConnectInput = z.infer<typeof socialConnectInput>;
 
 /** The Page or TikTok user a publication is pinned to, whatever the Zernio account points at later. */
 export type SocialTarget = { platform: SocialPlatform; accountId: string; identity: string };
-export type SocialCaller = { businessId: string; apiKey: string };
+export type SocialCaller = { workspaceId: string; apiKey: string };
 
-const bridgeConfig = z.object({
-  MUSA_SOCIAL_BRIDGE_TOKEN: z.string().regex(/^[A-Za-z0-9_-]{32,256}$/),
-  ZERNIO_API_KEY: z.string().min(15).max(512),
-});
-
-function sha256(value: string) {
-  return createHash("sha256").update(value).digest();
-}
-
-// The token identifies MUSA, which has already checked the user. The business ID selects the client's own profile.
-export function requireSocialCaller(request: Request, env = process.env): SocialCaller {
-  const bearer = /^Bearer ([A-Za-z0-9_-]{32,256})$/.exec(request.headers.get("authorization") ?? "")?.[1];
-  const businessId = z.uuid().safeParse(request.headers.get("x-musa-business-id"));
-  const config = bridgeConfig.safeParse(env);
-  if (!config.success || !bearer || !businessId.success ||
-    !timingSafeEqual(sha256(bearer), sha256(config.data.MUSA_SOCIAL_BRIDGE_TOKEN))) {
-    throw new MusaIntegrationError(401, "UNAUTHORIZED", "This social publishing connection is not available to the business.");
-  }
-  return { businessId: businessId.data.toLowerCase(), apiKey: config.data.ZERNIO_API_KEY };
+/** The connection Instagram already uses selects the client's workspace, and with it the Zernio key saved in Settings. */
+export async function requireSocialCaller(request: Request): Promise<SocialCaller> {
+  // Here 403 is about the network's account, so a grant that no longer applies answers 401.
+  const { workspaceId } = await requireMusaConnection(request).catch(error => {
+    throw error instanceof MusaIntegrationError ? new MusaIntegrationError(401, error.code, error.message) : error;
+  });
+  const connection = await prisma.zernioConnection.findUnique({ where: { workspaceId }, select: { apiKey: true } });
+  if (!connection) throw new MusaIntegrationError(409, "ZERNIO_KEY_REQUIRED", "Save the Zernio API key in OpenReply Settings first.");
+  return { workspaceId, apiKey: decryptToken(connection.apiKey) };
 }
 
 export function socialPayloadHash(input: SocialPublicationInput) {
-  return sha256(JSON.stringify(input)).toString("hex");
+  return createHash("sha256").update(JSON.stringify(input)).digest("hex");
 }

@@ -41,14 +41,14 @@ export function toSocialError(error: unknown) {
   return new MusaIntegrationError(status, error.code, "Zernio could not complete this request for the social connection.");
 }
 
-// Each client owns one Zernio profile, labelled with its MUSA business ID. The label is checked on
+// Each client owns one Zernio profile, labelled with its workspace ID. The label is checked on
 // every answer, not only sent as a filter: it is what keeps one client out of another's accounts.
 function ownProfile(caller: SocialCaller) {
-  return z.object({ _id: zernioId, externalId: z.literal(caller.businessId) });
+  return z.object({ _id: zernioId, externalId: z.literal(caller.workspaceId) });
 }
 
 async function findProfile(caller: SocialCaller): Promise<string | undefined> {
-  const { profiles } = validated(profilesResponse, await zernio(caller, "/profiles?externalId=" + caller.businessId));
+  const { profiles } = validated(profilesResponse, await zernio(caller, "/profiles?externalId=" + caller.workspaceId));
   const own = ownProfile(caller);
   return profiles.flatMap(raw => {
     const profile = own.safeParse(raw);
@@ -61,7 +61,7 @@ async function ensureProfile(caller: SocialCaller, businessName: string) {
   if (existing) return existing;
   try {
     const raw = await zernio(caller, "/profiles", { method: "POST", body: {
-      name: `${businessName} (${caller.businessId.slice(0, 8)})`, externalId: caller.businessId } });
+      name: `${businessName} (${caller.workspaceId.slice(-8)})`, externalId: caller.workspaceId } });
     return validated(z.object({ profile: ownProfile(caller) }), raw).profile._id;
   } catch (error) {
     // Two people can start at once. Zernio accepts one profile per label, so the other request reads it.

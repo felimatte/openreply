@@ -5,12 +5,18 @@ import { GET as getCreator } from "@/app/api/integrations/musa/v1/social/account
 import { POST as connect } from "@/app/api/integrations/musa/v1/social/connect/route";
 import { GET, PUT } from "@/app/api/integrations/musa/v1/social/publications/[publicationId]/route";
 import type { MusaSocialPublication, Prisma } from "@/app/generated/prisma/client";
+import { hashMusaCredential } from "@/lib/integrations/musa/auth";
+import { encryptToken } from "@/lib/meta/oauth";
 
-const db = vi.hoisted(() => ({ findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn() }));
-vi.mock("@/lib/db/client", () => ({ prisma: { musaSocialPublication: db } }));
+const db = vi.hoisted(() => ({
+  musaSocialPublication: { findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
+  musaConnection: { findUnique: vi.fn() }, workspaceMember: { findUnique: vi.fn() }, instagramAccount: { findMany: vi.fn() },
+  workspace: { findUnique: vi.fn() }, zernioConnection: { findUnique: vi.fn() },
+}));
+vi.mock("@/lib/db/client", () => ({ prisma: db }));
 
-const businessId = "4000d236-6a14-4144-8cad-f8f4b674f9e7";
-const otherBusiness = "5c8f3b1e-2d74-4f0a-9b36-7e1d2c3b4a5f";
+const client = { workspaceId: "cmiw3k9x20001qz7h4f8d2a6b", businessId: "4000d236-6a14-4144-8cad-f8f4b674f9e7", token: "musa_" + "a".repeat(43) };
+const other = { workspaceId: "cmj5t8r1u0002ab9kx3n7e5vw", businessId: "5c8f3b1e-2d74-4f0a-9b36-7e1d2c3b4a5f", token: "musa_" + "b".repeat(43) };
 const publicationId = "a3cb8ef2-82fb-48bd-8062-1912dd93c003";
 const profileId = "3425517c5b895ea764163a71";
 const otherProfile = "b7d1f0a2c3e4958677a1b2c3";
@@ -20,8 +26,8 @@ const pageId = "775431365121589";
 const tiktokUser = "tiktok-native-id";
 const remoteId = "4d504d2b33b3f8f3d66e7161";
 const foreignAccount = "a09e498f6db34eb15284e68d";
-const bearer = "test-only-bridge-token-musa-social-0001";
 const vendorKey = "fixture-only-zernio-api-key";
+const otherKey = "fixture-only-other-zernio-key";
 const returnUrl = "https://musa.example.test/api/integrations/social/callback?negocio=cliente&red=facebook";
 const consentUrl = "https://www.facebook.com/v21.0/dialog/oauth?client_id=1";
 const route = { params: Promise.resolve({ publicationId }) };
@@ -51,6 +57,8 @@ type Row = MusaSocialPublication;
 type FindArgs = { where: Prisma.MusaSocialPublicationWhereInput };
 type UpdateArgs = FindArgs & { data: Partial<Row> };
 let row: Row | undefined;
+let connections: Record<string, unknown>[];
+let keys: Record<string, string>;
 let mockRemotePost: ReturnType<typeof providerPost>;
 let profiles: { _id: string; externalId: string | null }[];
 let accounts: Record<string, unknown>[];
@@ -62,9 +70,9 @@ function providerPost(platform = "facebook", accountId = facebookId, status = "p
     status, platformPostId, platformPostUrl }] } };
 }
 
-function request(method = "GET", body?: unknown, targetBusiness = businessId, token = bearer) {
+function request(method = "GET", body?: unknown, caller = client) {
   return new Request("https://bridge.example.test/api/social", { method,
-    headers: { Authorization: "Bearer " + token, "X-Musa-Business-Id": targetBusiness },
+    headers: { Authorization: "Bearer " + caller.token, "X-Musa-Business-Id": caller.businessId },
     body: body === undefined ? undefined : JSON.stringify(body) });
 }
 
@@ -75,7 +83,7 @@ function account(accountId: string) {
 function matches(where: Prisma.MusaSocialPublicationWhereInput) {
   if (!row) return false;
   const tick = Date.now();
-  return row.publicationId === where.publicationId && row.businessId === where.businessId &&
+  return row.publicationId === where.publicationId && row.workspaceId === where.workspaceId &&
     (where.status === undefined || row.status === where.status) &&
     (where.leaseToken === undefined || row.leaseToken === where.leaseToken) &&
     (where.providerPostId === undefined || row.providerPostId === where.providerPostId) &&
@@ -124,39 +132,89 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.unstubAllEnvs();
   row = undefined;
-  profiles = [{ _id: otherProfile, externalId: otherBusiness }, { _id: profileId, externalId: businessId }];
+  connections = [client, other].map(({ workspaceId, businessId, token }) => ({ id: "grant-" + workspaceId, workspaceId, businessId,
+    grantedByUserId: "admin", allowedAccountIds: ["instagram"], tokenHash: hashMusaCredential(token), revokedAt: null }));
+  profiles = [{ _id: otherProfile, externalId: other.workspaceId }, { _id: profileId, externalId: client.workspaceId }];
   accounts = [facebookAccount, tiktokAccount,
     { ...tiktokAccount, _id: foreignAccount, profileId: otherProfile, username: "another-client" }];
   pages = [{ id: "15", name: "Unrelated Page" }, { id: pageId, name: "Cocinando IA" }];
   mockRemotePost = providerPost();
-  vi.stubEnv("MUSA_SOCIAL_BRIDGE_TOKEN", bearer);
-  vi.stubEnv("ZERNIO_API_KEY", vendorKey);
+  vi.stubEnv("ENCRYPTION_KEY", "1".repeat(64));
+  keys = { [client.workspaceId]: encryptToken(vendorKey), [other.workspaceId]: encryptToken(otherKey) };
   vi.stubGlobal("fetch", outgoing);
   outgoing.mockReset().mockImplementation(provider);
-  db.findFirst.mockImplementation(async ({ where }: FindArgs) => matches(where) ? { ...row } : null);
-  db.create.mockImplementation(async ({ data }: { data: Partial<Row> }) => {
+  db.musaConnection.findUnique.mockImplementation(async ({ where }) => connections.find(item => item.tokenHash === where.tokenHash) ?? null);
+  db.workspaceMember.findUnique.mockResolvedValue({ role: "ADMIN" });
+  db.instagramAccount.findMany.mockResolvedValue([{ id: "instagram" }]);
+  db.workspace.findUnique.mockImplementation(async ({ where }) => ({ id: where.id, name: "Workspace" }));
+  db.zernioConnection.findUnique.mockImplementation(async ({ where }) =>
+    keys[where.workspaceId] ? { apiKey: keys[where.workspaceId] } : null);
+  db.musaSocialPublication.findFirst.mockImplementation(async ({ where }: FindArgs) => matches(where) ? { ...row } : null);
+  db.musaSocialPublication.create.mockImplementation(async ({ data }: { data: Partial<Row> }) => {
     if (row) throw { code: "P2002" };
     row = { status: "processing", providerPostId: null, providerScheduledAt: null, attemptStartedAt: null,
       nextAttemptAt: null, leaseToken: null, leaseUntil: null, mediaId: null, permalink: null, errorCode: null,
       createdAt: new Date(), updatedAt: new Date(), ...data } as Row;
     return { ...row };
   });
-  db.updateMany.mockImplementation(async ({ where, data }: UpdateArgs) => {
+  db.musaSocialPublication.updateMany.mockImplementation(async ({ where, data }: UpdateArgs) => {
     if (!matches(where)) return { count: 0 };
     row = { ...row, ...data, updatedAt: new Date() } as Row;
     return { count: 1 };
   });
 });
 
+describe("Who can use the social endpoints", () => {
+  const everyRoute = (caller = client) => Promise.all([
+    getAccounts(request("GET", undefined, caller)), getCreator(request("GET", undefined, caller), account(tiktokId)),
+    connect(request("POST", { platform: "facebook", businessName: "Cliente de prueba", redirectUrl: returnUrl }, caller)),
+    deleteAccount(request("DELETE", undefined, caller), account(facebookId)),
+    GET(request("GET", undefined, caller), route), PUT(request("PUT", facebookPayload, caller), route),
+  ]);
+
+  it.each<[string, () => typeof client | void]>([
+    ["the token is not a MUSA connection", () => ({ ...client, token: "test-only-bridge-token-musa-social-0001" })],
+    ["the token belongs to another client", () => ({ ...client, token: other.token })],
+    ["MUSA was disconnected", () => { connections[0].revokedAt = new Date(); }],
+    ["whoever authorized MUSA left the workspace", () => { db.workspaceMember.findUnique.mockResolvedValue(null); }],
+    ["the authorized Instagram account is gone", () => { db.instagramAccount.findMany.mockResolvedValue([]); }],
+  ])("answers 401 on every endpoint when %s", async (_reason, prepare) => {
+    const caller = prepare() ?? client;
+    expect((await everyRoute(caller)).map(response => response.status)).toEqual([401, 401, 401, 401, 401, 401]);
+    expect(outgoing).not.toHaveBeenCalled();
+    expect(row).toBeUndefined();
+  });
+
+  it("asks for the workspace's own Zernio key instead of borrowing another client's", async () => {
+    delete keys[client.workspaceId];
+    for (const response of await everyRoute()) {
+      expect(response.status).toBe(409);
+      expect((await response.json()).error.code).toBe("ZERNIO_KEY_REQUIRED");
+    }
+    expect(outgoing).not.toHaveBeenCalled();
+    expect(row).toBeUndefined();
+  });
+
+  it.each([["client", client, vendorKey], ["other client", other, otherKey]])("calls Zernio with the key of the %s", async (_name, caller, key) => {
+    expect((await getAccounts(request("GET", undefined, caller))).status).toBe(200);
+    expect(outgoing.mock.calls.length).toBeGreaterThan(0);
+    for (const [, options] of outgoing.mock.calls) expect(options?.headers).toMatchObject({ Authorization: "Bearer " + key });
+  });
+
+  it("keeps a client's accounts and receipts from another workspace that claims the same business", async () => {
+    expect((await PUT(request("PUT", facebookPayload), route)).status).toBe(200);
+    connections[1].businessId = client.businessId;
+    const impostor = { ...other, businessId: client.businessId };
+    expect(await (await getAccounts(request("GET", undefined, impostor))).json()).toMatchObject({
+      connectionId: otherProfile, accounts: [{ id: foreignAccount }] });
+    expect((await GET(request("GET", undefined, impostor), route)).status).toBe(404);
+    expect((await deleteAccount(request("DELETE", undefined, impostor), account(facebookId))).status).toBe(200);
+    expect(calls("DELETE", "/accounts/" + facebookId)).toHaveLength(0);
+  });
+});
+
 describe("MUSA social connections, one Zernio profile per client", () => {
   it("lists the accounts of the client's own profile with the identity MUSA has to pin", async () => {
-    expect((await getAccounts(request("GET", undefined, "unknown"))).status).toBe(401);
-    expect((await getAccounts(request("GET", undefined, businessId, "wrong-token"))).status).toBe(401);
-    vi.stubEnv("ZERNIO_API_KEY", "");
-    expect((await getAccounts(request())).status).toBe(401);
-    expect(outgoing).not.toHaveBeenCalled();
-
-    vi.stubEnv("ZERNIO_API_KEY", vendorKey);
     const response = await getAccounts(request());
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual({ version: 1, connectionId: profileId, accounts: [
@@ -167,7 +225,7 @@ describe("MUSA social connections, one Zernio profile per client", () => {
   });
 
   it("gives a client without a profile nothing, even if the provider ignores the filter", async () => {
-    profiles = [{ _id: otherProfile, externalId: otherBusiness }, { _id: profileId, externalId: null }];
+    profiles = [{ _id: otherProfile, externalId: other.workspaceId }, { _id: profileId, externalId: null }];
     expect(await (await getAccounts(request())).json()).toEqual({ version: 1, connectionId: null, accounts: [] });
     expect(calls("GET", "/accounts")).toHaveLength(0);
   });
@@ -195,7 +253,7 @@ describe("MUSA social connections, one Zernio profile per client", () => {
     const response = await connect(request("POST", body));
     expect(await response.json()).toEqual({ version: 1, authUrl: consentUrl });
     const [[, creation]] = calls("POST", "/profiles");
-    expect(JSON.parse(String(creation?.body))).toEqual({ name: "Cliente de prueba (4000d236)", externalId: businessId });
+    expect(JSON.parse(String(creation?.body))).toEqual({ name: "Cliente de prueba (4f8d2a6b)", externalId: client.workspaceId });
     const [[link]] = calls("GET", "/connect/facebook");
     expect(Object.fromEntries(new URL(String(link)).searchParams)).toEqual({
       profileId, redirect_url: returnUrl, scopes: "posting" });
@@ -208,7 +266,7 @@ describe("MUSA social connections, one Zernio profile per client", () => {
     profiles = [];
     outgoing.mockImplementation(async (input, init) => {
       if (init?.method !== "POST") return provider(input, init);
-      profiles.push({ _id: profileId, externalId: businessId });
+      profiles.push({ _id: profileId, externalId: client.workspaceId });
       return Response.json({ code: "profile_external_id_conflict" }, { status: 409 });
     });
     const response = await connect(request("POST", { platform: "tiktok", businessName: "Cliente de prueba", redirectUrl: returnUrl }));
@@ -417,8 +475,8 @@ describe("MUSA Facebook and TikTok publications", () => {
   it("keeps each client's receipts to itself", async () => {
     expect((await PUT(request("PUT", facebookPayload), route)).status).toBe(200);
     outgoing.mockClear();
-    expect((await GET(request("GET", undefined, otherBusiness), route)).status).toBe(404);
-    expect((await PUT(request("PUT", facebookPayload, otherBusiness), route)).status).toBe(409);
+    expect((await GET(request("GET", undefined, other), route)).status).toBe(404);
+    expect((await PUT(request("PUT", facebookPayload, other), route)).status).toBe(409);
     expect(outgoing).not.toHaveBeenCalled();
   });
 

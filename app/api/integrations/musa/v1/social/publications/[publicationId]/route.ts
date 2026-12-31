@@ -32,7 +32,7 @@ async function requestPayload(request: Request) {
 
 export async function GET(request: Request, context: Context) {
   try {
-    const caller = requireSocialCaller(request);
+    const caller = await requireSocialCaller(request);
     return musaJson(await getSocialPublication(caller, await publicationId(context)));
   } catch (error) {
     return musaErrorResponse(error);
@@ -41,7 +41,7 @@ export async function GET(request: Request, context: Context) {
 
 export async function PUT(request: Request, context: Context) {
   try {
-    const caller = requireSocialCaller(request);
+    const caller = await requireSocialCaller(request);
     return musaJson(await putSocialPublication(caller, await publicationId(context), await requestPayload(request)));
   } catch (error) {
     return musaErrorResponse(error);
