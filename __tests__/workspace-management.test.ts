@@ -1,20 +1,27 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   sessionUser: vi.fn(), user: vi.fn(), memberships: vi.fn(), membership: vi.fn(),
   lock: vi.fn(), count: vi.fn(), create: vi.fn(), transaction: vi.fn(),
+  openWorkspace: vi.fn(), workspace: vi.fn(), remove: vi.fn(),
 }));
 vi.mock("@/lib/auth", () => ({ getCurrentUserId: mocks.sessionUser }));
-vi.mock("@/lib/workspace-selection", () => ({ SELECTED_WORKSPACE_COOKIE: "openreply-workspace" }));
+vi.mock("@/lib/workspace-selection", () => ({ SELECTED_WORKSPACE_COOKIE: "openreply-workspace", resolveUserWorkspace: mocks.openWorkspace }));
 vi.mock("@/lib/db/client", () => ({ prisma: {
   user: { findUnique: mocks.user }, workspaceMember: { findMany: mocks.memberships, findUnique: mocks.membership },
   $transaction: mocks.transaction,
 } }));
 
 import { GET as list, POST as create } from "@/app/api/workspaces/route";
+import { DELETE as remove } from "@/app/api/workspaces/[id]/route";
 import { POST as select } from "@/app/api/workspaces/select/route";
-import { canCreateIndependentWorkspace, createIndependentWorkspace, WORKSPACE_CREATION_LIMIT } from "@/lib/workspace-management";
+import { canCreateIndependentWorkspace, createIndependentWorkspace, WORKSPACE_CREATION_LIMIT, workspaceContents } from "@/lib/workspace-management";
 
+const empty = {
+  ownerId: "agency-a", musaBusinessId: null, zernioConnection: null, contactSync: null,
+  _count: { ...Object.fromEntries(Object.keys(workspaceContents._count.select).map((relation) => [relation, 0])), members: 1 },
+};
 const origin = "https://openreply.example";
 function request(body: unknown, options: { origin?: string | null; path?: string } = {}) {
   return new Request(`${origin}/api/workspaces${options.path ?? ""}`, {
@@ -27,11 +34,17 @@ beforeEach(() => {
   vi.stubEnv("ALLOWED_EMAILS", "agency@example.test");
   mocks.sessionUser.mockResolvedValue("agency-a");
   mocks.user.mockResolvedValue({ id: "agency-a", email: "Agency@Example.Test" });
-  mocks.memberships.mockResolvedValue([{ role: "OWNER", workspace: { id: "workspace-a", name: "Client A" } }]);
+  mocks.memberships.mockResolvedValue([
+    { role: "OWNER", workspace: { id: "workspace-a", name: "Client A", instagramAccounts: [{ username: "client.a" }], ...empty, _count: { ...empty._count, instagramAccounts: 1 } } },
+    { role: "OWNER", workspace: { id: "workspace-empty", name: "Client A", instagramAccounts: [], ...empty } },
+    { role: "ADMIN", workspace: { id: "workspace-foreign", name: "Client F", instagramAccounts: [], ...empty, ownerId: "client-f" } },
+  ]);
   mocks.membership.mockResolvedValue({ workspace: { id: "workspace-b", name: "Client B" } });
   mocks.count.mockResolvedValue(0);
   mocks.create.mockResolvedValue({ id: "workspace-new", name: "Client C" });
-  mocks.transaction.mockImplementation(async (fn) => fn({ $queryRaw: mocks.lock, user: { findUnique: mocks.user }, workspace: { count: mocks.count, create: mocks.create } }));
+  mocks.transaction.mockImplementation(async (fn) => fn({ $queryRaw: mocks.lock, user: { findUnique: mocks.user }, workspace: { count: mocks.count, create: mocks.create, findUnique: mocks.workspace, delete: mocks.remove } }));
+  mocks.openWorkspace.mockResolvedValue({ workspaceId: "workspace-a", workspace: { id: "workspace-a", name: "Client A", musaBusinessId: "business-a" } });
+  mocks.workspace.mockResolvedValue(empty);
 });
 
 describe("independent workspace creation", () => {
@@ -104,8 +117,12 @@ describe("independent workspace creation", () => {
 describe("workspace selection authorization", () => {
   it("lists only the current user's memberships and no account credentials", async () => {
     const response = await list();
-    expect(await response.json()).toEqual({ success: true, data: { workspaces: [{ id: "workspace-a", name: "Client A", role: "OWNER" }], canCreate: true } });
-    expect(mocks.memberships).toHaveBeenCalledWith({ where: { userId: "agency-a" }, select: { role: true, workspace: { select: { id: true, name: true } } }, orderBy: { createdAt: "asc" } });
+    expect(await response.json()).toEqual({ success: true, data: { workspaces: [
+      { id: "workspace-a", name: "Client A", role: "OWNER", instagramUsernames: ["client.a"], canDelete: false },
+      { id: "workspace-empty", name: "Client A", role: "OWNER", instagramUsernames: [], canDelete: true },
+      { id: "workspace-foreign", name: "Client F", role: "ADMIN", instagramUsernames: [], canDelete: false },
+    ], canCreate: true } });
+    expect(mocks.memberships).toHaveBeenCalledWith({ where: { userId: "agency-a" }, select: { role: true, workspace: { select: expect.objectContaining({ id: true, name: true, instagramAccounts: { orderBy: { username: "asc" }, select: { username: true } } }) } }, orderBy: { createdAt: "asc" } });
   });
 
   it("lets invited clients choose only their actual memberships", async () => {
@@ -138,5 +155,56 @@ describe("workspace selection authorization", () => {
     expect((await create(request({ name: "Client" }, { origin: source }))).status).toBe(403);
     expect((await select(request({ workspaceId: "workspace-b" }, { origin: source }))).status).toBe(403);
     expect(mocks.sessionUser).not.toHaveBeenCalled();
+  });
+});
+
+describe("workspace deletion", () => {
+  function deletion(id: string, source: string | null = origin) {
+    return remove(new Request(`${origin}/api/workspaces/${id}`, { method: "DELETE", headers: source ? { Origin: source } : {} }), { params: Promise.resolve({ id }) });
+  }
+
+  it("deletes an empty workspace and leaves the open one selected", async () => {
+    const response = await deletion("workspace-empty");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true, data: { workspace: { id: "workspace-a", name: "Client A" } } });
+    expect(mocks.remove).toHaveBeenCalledWith({ where: { id: "workspace-empty" } });
+    expect(mocks.lock.mock.invocationCallOrder[0]).toBeLessThan(mocks.workspace.mock.invocationCallOrder[0]);
+    expect(response.headers.get("set-cookie")).toContain("openreply-workspace=workspace-a");
+  });
+
+  it.each<[string, string, object, number, string]>([
+    ["the open workspace", "workspace-a", {}, 409, "WORKSPACE_IN_USE"],
+    ["someone else's workspace", "workspace-foreign", { ownerId: "client-f" }, 403, "WORKSPACE_ACCESS_REQUIRED"],
+    ["one with a MUSA business", "workspace-b", { musaBusinessId: "business-b" }, 409, "WORKSPACE_NOT_EMPTY"],
+    ["one with a Zernio key", "workspace-b", { zernioConnection: { workspaceId: "workspace-b" } }, 409, "WORKSPACE_NOT_EMPTY"],
+    ["one with a contact sheet", "workspace-b", { contactSync: { workspaceId: "workspace-b" } }, 409, "WORKSPACE_NOT_EMPTY"],
+    ["one with another member", "workspace-b", { _count: { ...empty._count, members: 2 } }, 409, "WORKSPACE_NOT_EMPTY"],
+    ...Object.keys(workspaceContents._count.select).filter((relation) => relation !== "members")
+      .map((relation): [string, string, object, number, string] => [`one with ${relation}`, "workspace-b", { _count: { ...empty._count, [relation]: 1 } }, 409, "WORKSPACE_NOT_EMPTY"]),
+  ])("keeps %s", async (_, id, found, status, code) => {
+    mocks.workspace.mockResolvedValue({ ...empty, ...found });
+    const response = await deletion(id);
+    expect(response.status).toBe(status);
+    expect((await response.json()).error.code).toBe(code);
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(response.headers.get("set-cookie")).toBeNull();
+  });
+
+  it("rejects a missing workspace, a lost session and a foreign Origin", async () => {
+    mocks.workspace.mockResolvedValue(null);
+    expect((await deletion("workspace-gone")).status).toBe(403);
+    mocks.sessionUser.mockResolvedValue(null);
+    expect((await deletion("workspace-empty")).status).toBe(401);
+    expect((await deletion("workspace-empty", null)).status).toBe(403);
+    expect((await deletion("workspace-empty", "https://attacker.example")).status).toBe(403);
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+
+  it("looks at everything a workspace can hold", () => {
+    const model = /^model Workspace \{([\s\S]*?)^\}/m.exec(readFileSync("prisma/schema.prisma", "utf8"))![1];
+    const relations = [...model.matchAll(/^ {2}(\w+)\s+[A-Z]\w*(?:\[\]|\?)/gm)].map(([, field]) => field).filter((field) => field !== "musaBusinessId");
+    // These go away with the workspace, or stay without it, and hold no client work.
+    const ignored = ["invitations", "webhookEvents", "operationalEvents", "musaPairingCodes"];
+    expect(relations.sort()).toEqual([...Object.keys(workspaceContents._count.select), "zernioConnection", "contactSync", ...ignored].sort());
   });
 });

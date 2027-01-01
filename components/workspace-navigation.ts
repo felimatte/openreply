@@ -19,6 +19,11 @@ export function accountScopedHref(href: string, accountId: string | null): strin
   return url.pathname + url.search + url.hash;
 }
 
+/** Campaigns and contacts belong to one workspace, so switching keeps the section and drops the rest of the path. */
+export function workspaceSection(pathname: string): string {
+  return workspaceNavigation.find(({ href }) => pathname === href || pathname.startsWith(href + "/"))?.href ?? "/dashboard";
+}
+
 export function initialCampaignAccount(
   accounts: { id: string }[],
   requestedAccountId: string | undefined,

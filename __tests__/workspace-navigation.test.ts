@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountScopedHref, initialCampaignAccount, workspaceHref } from "@/components/workspace-navigation";
+import { accountScopedHref, initialCampaignAccount, workspaceHref, workspaceSection } from "@/components/workspace-navigation";
 
 describe("workspace preview navigation", () => {
   it("keeps real workspace links unchanged", () => {
@@ -13,6 +13,19 @@ describe("workspace preview navigation", () => {
     expect(url.pathname).toBe("/login");
     expect(url.searchParams.get("preview")).toBe("1");
     expect(url.searchParams.get("callbackUrl")).toBe("/campaigns/new?template=fitness-plan");
+  });
+});
+
+describe("switching workspaces", () => {
+  it.each([
+    ["/settings", "/settings"],
+    ["/campaigns", "/campaigns"],
+    ["/campaigns/campaign-of-this-client/flow", "/campaigns"],
+    ["/contacts", "/contacts"],
+    ["/settings-of-another-app", "/dashboard"],
+    ["/", "/dashboard"],
+  ])("opens the same section without carrying one client's record: %s", (pathname, section) => {
+    expect(workspaceSection(pathname)).toBe(section);
   });
 });
 

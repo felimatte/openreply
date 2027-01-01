@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import LanguageSwitcher from "@/components/language-switcher";
 import AppIcon from "@/components/app-icon";
+import WorkspaceMenu, { workspaceInitials } from "@/components/workspace-menu";
 import { accountScopedHref, workspaceHref, workspaceNavigation } from "@/components/workspace-navigation";
+import type { WorkspaceProfile } from "@/components/workspace-profile-switcher";
 import { useI18n } from "@/lib/i18n/provider";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -14,11 +16,11 @@ interface SidebarProps {
   onSearch: () => void;
   workspaceName: string;
   profileImage: string | null;
-  avatarEditable: boolean;
+  workspaceProfiles?: WorkspaceProfile[];
   accountId: string | null;
 }
 
-export default function Sidebar({ isOpen, onClose, onSearch, workspaceName, profileImage: initialProfileImage, avatarEditable, accountId }: SidebarProps) {
+export default function Sidebar({ isOpen, onClose, onSearch, workspaceName, profileImage: initialProfileImage, workspaceProfiles, accountId }: SidebarProps) {
   const { t } = useI18n();
   const pathname = usePathname();
   const drawer = useRef<HTMLElement>(null);
@@ -36,6 +38,8 @@ export default function Sidebar({ isOpen, onClose, onSearch, workspaceName, prof
     const element = drawer.current;
     const focusFrame = requestAnimationFrame(() => element?.querySelector<HTMLElement>('a[aria-current="page"], button, a')?.focus());
     function handleKey(event: KeyboardEvent) {
+      // The workspace menu inside the drawer already used this key to close itself.
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") { event.preventDefault(); onClose(); }
       if (event.key !== "Tab" || !element) return;
       const focusable = Array.from(element.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), select:not(:disabled), input:not(:disabled):not([type="file"])')).filter(item => item.tabIndex >= 0 && item.getClientRects().length > 0);
@@ -84,6 +88,14 @@ export default function Sidebar({ isOpen, onClose, onSearch, workspaceName, prof
     return <Link key={item.href} href={workspaceHref(accountScopedHref(item.href, accountId), isDemo)} onClick={onClose} title={isDemo && item.href !== "/dashboard" ? t("Sign in to open this section") : undefined} aria-current={active ? "page" : undefined} className="nav-link"><AppIcon name={item.icon} /><span>{t(item.label)}</span></Link>;
   }
 
+  const photo = <span className="brand-avatar-frame flex size-9 shrink-0 items-center justify-center overflow-hidden text-xs font-semibold text-muted">
+    {avatarBusy ? <span className="size-4 animate-spin rounded-full border-2 border-border border-t-accent" /> : profileImage ? (
+      // User-uploaded data URLs are already resized before saving.
+      // eslint-disable-next-line @next/next/no-img-element
+      <img src={profileImage} alt="" className="size-full object-cover" />
+    ) : <span aria-hidden="true">{workspaceInitials(workspaceName)}</span>}
+  </span>;
+
   return <>
     {isOpen && <button type="button" className="fixed inset-0 z-40 bg-slate-950/25 backdrop-blur-[2px] lg:hidden" onClick={onClose} aria-label={t("Close navigation")} tabIndex={-1} />}
     <aside ref={drawer} id="workspace-navigation" aria-label={t("Workspace")} role={isOpen ? "dialog" : undefined} aria-modal={isOpen ? true : undefined} className={`brand-sidebar fixed top-0 left-0 z-50 flex h-dvh w-[236px] max-w-[85vw] shrink-0 flex-col border-r border-border transition-transform duration-200 lg:static lg:z-auto lg:h-full lg:translate-x-0 lg:visible ${isOpen ? "translate-x-0 visible" : "-translate-x-full invisible"}`}>
@@ -100,17 +112,10 @@ export default function Sidebar({ isOpen, onClose, onSearch, workspaceName, prof
       </nav>
       <div className="space-y-1 px-3 pb-4">{workspaceNavigation.filter(item => item.section === "manage").map(navLink)}</div>
       <div className="border-t border-border p-4">
-        <div className="flex items-center gap-2.5">
-          <button type="button" onClick={avatarEditable ? () => avatarInput.current?.click() : undefined} disabled={!avatarEditable || avatarBusy} aria-label={t("Change profile photo")} title={t("Change profile photo")} className="brand-avatar-frame flex size-9 shrink-0 items-center justify-center overflow-hidden text-xs font-semibold text-muted disabled:cursor-default">
-            {avatarBusy ? <span className="size-4 animate-spin rounded-full border-2 border-border border-t-accent" /> : profileImage ? (
-              // User-uploaded data URLs are already resized before saving.
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={profileImage} alt="" className="size-full object-cover" />
-            ) : workspaceName.trim().slice(0, 2).toUpperCase()}
-          </button>
-          <input ref={avatarInput} type="file" accept="image/*" className="hidden" onChange={uploadAvatar} aria-label={t("Change profile photo")} />
-          <div className="min-w-0"><p className="truncate text-xs font-semibold text-foreground">{workspaceName}</p><p className="mt-0.5 text-[11px] text-muted">{t("Self-hosted")}</p></div>
-        </div>
+        {workspaceProfiles
+          ? <WorkspaceMenu workspaceName={workspaceName} profiles={workspaceProfiles} accountId={accountId} photo={photo} onChangePhoto={() => { if (!avatarBusy) avatarInput.current?.click(); }} onNavigate={onClose} />
+          : <div className="flex items-center gap-2.5">{photo}<div className="min-w-0"><p className="truncate text-xs font-semibold text-foreground">{workspaceName}</p><p className="mt-0.5 text-[11px] text-muted">{t("Self-hosted")}</p></div></div>}
+        <input ref={avatarInput} type="file" accept="image/*" className="hidden" onChange={uploadAvatar} aria-label={t("Change profile photo")} />
         {avatarError && <p role="alert" className="mt-2 text-xs text-error">{avatarError}</p>}
         <div className="mt-4"><LanguageSwitcher /></div>
       </div>
