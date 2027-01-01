@@ -111,19 +111,23 @@ export async function listSocialAccounts(caller: SocialCaller) {
   return { version: 1 as const, connectionId: profileId, accounts };
 }
 
-// Zernio answers with the account, and no address, when it can restore one it had disconnected.
+// Facebook leaves out the Pages of a business portfolio unless the connection also asks for `portfolio`.
+const connectionScopes = { facebook: ["posting", "portfolio"], tiktok: ["posting"] };
+
+// Zernio answers as connected, with no address, when it can restore an account it had disconnected.
 const connectResponse = z.union([
-  z.object({ authUrl: musaPublicMediaUrl }),
-  z.object({ account: z.object({}) }).transform(() => ({ authUrl: null })),
+  z.object({ status: z.literal("awaiting_authorization"), authUrl: musaPublicMediaUrl }),
+  z.object({ status: z.literal("connected") }).transform(() => ({ authUrl: null })),
 ]);
 
 /** One account per network and client: if there is one already, Zernio renews it and refuses a different one. */
 export async function startSocialConnection(caller: SocialCaller, input: SocialConnectInput) {
   const profileId = await ensureProfile(caller, input.businessName);
   const current = (await profileAccounts(caller, profileId)).find(account => account.platform === input.platform);
-  const query = new URLSearchParams({ profileId, redirect_url: input.redirectUrl, scopes: "posting",
-    ...(current ? { reconnectAccountId: current._id } : {}) });
-  const raw = await zernio(caller, `/connect/${input.platform}?${query}`);
+  // v1 cannot ask for `portfolio`. Zernio shows its own picker and takes one Page.
+  const raw = await zernio(caller, "/connections", { method: "POST", zernioVersion: "v2", body: {
+    platform: input.platform, profileId, redirectUrl: input.redirectUrl, scopes: connectionScopes[input.platform],
+    hostedSelection: true, singleSelection: true, ...(current ? { reconnectAccountId: current._id } : {}) } });
   return { version: 1 as const, authUrl: validated(connectResponse, raw).authUrl };
 }
 

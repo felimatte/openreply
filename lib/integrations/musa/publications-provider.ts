@@ -20,14 +20,17 @@ function usesFacebook(context: PublicationProviderContext): context is FacebookP
 /** Instagram downloads the picture before it answers, so creating a container takes longer than a read. */
 const CONTAINER_TIMEOUT_MS = 15_000;
 
+/** Both versions share the API key, the profiles, the accounts and their IDs. */
+const ZERNIO_API = { v1: "https://zernio.com/api/v1", v2: "https://api.zernio.com/v2" };
+
 export async function publicationProviderRequest(
   context: PublicationProviderContext, path: string,
   options: { method?: "GET" | "POST" | "DELETE"; body?: unknown; idempotencyKey?: string; timeoutMs?: number;
-    audioLookup?: "catalog" | "track" } = {},
+    audioLookup?: "catalog" | "track"; zernioVersion?: keyof typeof ZERNIO_API } = {},
 ): Promise<unknown> {
   const method = options.method ?? "GET";
   const base = context.provider === "META"
-    ? `https://graph.${usesFacebook(context) ? "facebook" : "instagram"}.com/${getMetaGraphApiVersion()}` : "https://zernio.com/api/v1";
+    ? `https://graph.${usesFacebook(context) ? "facebook" : "instagram"}.com/${getMetaGraphApiVersion()}` : ZERNIO_API[options.zernioVersion ?? "v1"];
   const credential = context.provider === "META" ? context.accessToken : context.apiKey;
   const form = options.body instanceof URLSearchParams;
   let response: Response;
