@@ -6,7 +6,8 @@ import { musaPublicationInputSchema } from "@/lib/integrations/musa/publications
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 9;
+// Longer than one container request and shorter than the 30 s publication lease.
+export const maxDuration = 25;
 type Context = { params: Promise<{ publicationId: string }> };
 async function publicationId(context: Context) {
   const result = z.uuid().safeParse((await context.params).publicationId);
