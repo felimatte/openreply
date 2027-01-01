@@ -63,7 +63,7 @@ Instagram publishing is described in the following sections.
 
 ## Instagram
 
-MUSA calls `PUT /api/integrations/musa/v1/publications/{uuid}` only when an approved piece is due. Authenticate with the paired MUSA token and business header. Each call performs at most one provider operation (3.5-second network timeout) and returns the durable receipt. Repeat the same PUT after `retryAfterSeconds` while `status` is `processing`. GET may recover an existing receipt using read-only provider calls; it never creates a container or publishes.
+MUSA calls `PUT /api/integrations/musa/v1/publications/{uuid}` only when an approved piece is due. Authenticate with the paired MUSA token and business header. Each call performs at most one provider operation (3.5-second network timeout for reads, 7 for the publish call and 15 to create a container, because Instagram downloads the picture before answering) and returns the durable receipt. Repeat the same PUT after `retryAfterSeconds` while `status` is `processing`. GET may recover an existing receipt using read-only provider calls; it never creates a container or publishes.
 
 The UUID is globally unique and permanently records its payload hash. Changing the account, caption, media URL, cover or campaign under an existing UUID returns 409. Reconnecting MUSA cannot make the same UUID publish again. Processing has a persistent 30-second lease; the application does not rely on in-memory locks or a request staying alive while Instagram transcodes a video.
 
