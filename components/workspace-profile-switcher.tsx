@@ -1,8 +1,6 @@
 "use client";
 
-import { useState } from "react";
-import { accountScopedHref } from "@/components/workspace-navigation";
-import { useWorkspaceId } from "@/components/workspace-request-boundary";
+import { useWorkspaceSwitch } from "@/components/use-workspace-switch";
 import { useI18n } from "@/lib/i18n/provider";
 
 export interface WorkspaceProfile {
@@ -16,9 +14,7 @@ export default function WorkspaceProfileSwitcher({ profiles, accountId }: {
   accountId: string | null;
 }) {
   const { t } = useI18n();
-  const workspaceId = useWorkspaceId();
-  const [pending, setPending] = useState("");
-  const [failed, setFailed] = useState(false);
+  const { workspaceId, pending, failed, switchTo } = useWorkspaceSwitch();
   const options = profiles.flatMap(({ id, name, instagramAccounts }) => [
     ...(instagramAccounts.length === 1 ? [] : [{
       key: `workspace:${id}`,
@@ -36,26 +32,9 @@ export default function WorkspaceProfileSwitcher({ profiles, accountId }: {
   const active = options.find((option) => option.workspaceId === workspaceId && option.accountId === accountId)
     ?? options.find((option) => option.workspaceId === workspaceId);
 
-  async function switchProfile(key: string) {
+  function switchProfile(key: string) {
     const next = options.find((option) => option.key === key);
-    if (!next || next.key === active?.key || pending) return;
-    setPending(key);
-    setFailed(false);
-    try {
-      if (next.workspaceId !== workspaceId) {
-        const response = await fetch("/api/workspaces/select", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ workspaceId: next.workspaceId }),
-        });
-        if (!response.ok) throw new Error("Workspace switch failed");
-      }
-      // A document navigation installs the selected workspace's request and cache scope.
-      window.location.assign(accountScopedHref("/dashboard", next.accountId));
-    } catch {
-      setPending("");
-      setFailed(true);
-    }
+    if (next && next.key !== active?.key) void switchTo(next);
   }
 
   return <div className="relative min-w-0">
@@ -63,7 +42,7 @@ export default function WorkspaceProfileSwitcher({ profiles, accountId }: {
       aria-label={t("Switch workspace")}
       title={active?.label}
       value={pending || active?.key || ""}
-      onChange={(event) => void switchProfile(event.target.value)}
+      onChange={(event) => switchProfile(event.target.value)}
       disabled={Boolean(pending)}
       className="min-h-10 w-full max-w-40 truncate rounded-lg border border-border bg-surface px-2 text-xs font-medium text-foreground focus-visible:outline-accent sm:max-w-64 sm:px-3"
     >

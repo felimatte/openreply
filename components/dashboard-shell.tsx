@@ -12,7 +12,6 @@ interface DashboardShellProps {
   children: React.ReactNode;
   workspaceName: string;
   profileImage: string | null;
-  avatarEditable?: boolean;
   instagramUsername: string | null;
   instagramAccountCount: number;
   workspaceProfiles?: WorkspaceProfile[];
@@ -32,7 +31,6 @@ function DashboardFrame({
   children,
   workspaceName,
   profileImage,
-  avatarEditable = true,
   instagramUsername,
   instagramAccountCount,
   workspaceProfiles,
@@ -69,7 +67,7 @@ function DashboardFrame({
         onSearch={() => setSearchOpen(true)}
         workspaceName={workspaceName}
         profileImage={profileImage}
-        avatarEditable={avatarEditable}
+        workspaceProfiles={workspaceProfiles}
         accountId={accountId}
       />
 

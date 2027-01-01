@@ -1,6 +1,69 @@
 # Publishing from MUSA
 
-MUSA calls `PUT /api/integrations/musa/v1/publications/{uuid}` only when an approved piece is due. Authenticate with the paired MUSA token and business header. Each call performs at most one provider operation (3.5-second network timeout) and returns the durable receipt. Repeat the same PUT after `retryAfterSeconds` while `status` is `processing`. GET may recover an existing receipt using read-only provider calls; it never creates a container or publishes.
+## Facebook and TikTok, one Zernio profile per client
+
+Social endpoints use `/api/integrations/musa/v1/social` and authenticate with the
+connection MUSA already has for the client's Instagram: its token and the
+`X-Musa-Business-Id` header. MUSA checks the person's session, role and business
+before calling. The connection selects the client's workspace, so Facebook and
+TikTok need Instagram connected to MUSA. A connection that no longer applies
+answers `401`, since `403` is about the account on the network.
+
+The Zernio key is the one saved in that workspace's Settings, under "Easier
+Instagram setup". It must be unrestricted and read-write. Saving it is enough:
+choosing a profile there is only for connecting Instagram through Zernio. Without
+a key every social endpoint answers `409` with `ZERNIO_KEY_REQUIRED`.
+
+Each client has its own Zernio profile, labelled with the workspace ID in
+`externalId`. Before connecting, listing, disconnecting or publishing, the server
+looks the profile up by that label and checks the label in the answer. Accounts
+outside that profile stay out of reach. The label outlives the connection: after
+MUSA disconnects and connects the same workspace, its accounts are still there.
+
+- `POST /social/connect` takes `{platform,businessName,redirectUrl}` and returns
+  `{authUrl}` for the browser. The first connection creates the client's profile.
+  Zernio hosts the consent and the Page picker, then returns to `redirectUrl`. The
+  request asks only for the `posting` scope. A client has one account per
+  network: when one exists, the link renews it and Zernio refuses a different
+  one. `authUrl` is `null` when Zernio restored the account without asking: read
+  the accounts again. `402` means that Zernio needs a payment method for one more
+  account.
+- `GET /social/accounts` returns `{connectionId,accounts}`. `connectionId` is the
+  client's Zernio profile, `null` before the first connection. Each account has
+  its `identity`: the Facebook Page ID or the TikTok user ID that Zernio reports.
+  MUSA stores that identity and sends it with every publication.
+- `DELETE /social/accounts/{accountId}` deletes the account in Zernio at once
+  (`purge=true`), so it stops counting as a connected account and the client can
+  choose another one. Connecting the same Page or user later gives a new account
+  ID, and publications pinned to the old one fail with `RECONNECT_REQUIRED`.
+  Repeating it is harmless.
+- `GET /social/accounts/{accountId}/creator-info` reports the options of the client's
+  TikTok account. MUSA collects the selected options and consent for the actual
+  video and caption before scheduling. `PUBLIC_TO_EVERYONE` is the only audience
+  reported: accounts connected today go through TikTok's Business app, which
+  refuses the others. The list is empty for a private account.
+- `PUT /social/publications/{uuid}` submits one due publication, bound to the
+  connection, account, identity and platform. If any of them changed since MUSA
+  pinned it, the receipt fails with `RECONNECT_REQUIRED` and nothing is sent.
+  Replay the exact request with the same UUID while it is processing. `format` and
+  `mediaItems` take the values of the Instagram endpoint, within what each network
+  accepts: Facebook takes a `reel` (one video), an `image`, a `carousel` (2 to 10
+  photos, no videos) or a `story` (one photo or video, with an empty caption);
+  TikTok takes a `reel`, sent as a direct video. The provider fetches the files
+  from the HTTPS URLs in the request.
+- `GET /social/publications/{uuid}` reads a receipt saved for the same workspace and
+  can reconcile a known Zernio post. The request never creates a post. The receipt
+  becomes published once the provider confirms the native media ID. TikTok gives a
+  video's number and link minutes after publishing it, so the receipt stays
+  processing meanwhile. The pause between checks grows from 30 seconds to 5 minutes,
+  and the receipt becomes uncertain after 24 hours.
+
+This uses the existing application database after applying the additive migration.
+Instagram publishing is described in the following sections.
+
+## Instagram
+
+MUSA calls `PUT /api/integrations/musa/v1/publications/{uuid}` only when an approved piece is due. Authenticate with the paired MUSA token and business header. Each call performs at most one provider operation (3.5-second network timeout for reads, 7 for the publish call and 15 to create a container, because Instagram downloads the picture before answering) and returns the durable receipt. Repeat the same PUT after `retryAfterSeconds` while `status` is `processing`. GET may recover an existing receipt using read-only provider calls; it never creates a container or publishes.
 
 The UUID is globally unique and permanently records its payload hash. Changing the account, caption, media URL, cover or campaign under an existing UUID returns 409. Reconnecting MUSA cannot make the same UUID publish again. Processing has a persistent 30-second lease; the application does not rely on in-memory locks or a request staying alive while Instagram transcodes a video.
 

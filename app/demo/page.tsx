@@ -27,4 +27,4 @@ function DemoDashboard() {
     </div>
   </div>;
 }
-export default function DemoPage() { return <I18nProvider locale="en"><DashboardShell workspaceName="Felimattee Studio" profileImage={null} avatarEditable={false} instagramUsername="felimattee" instagramAccountCount={3}><DemoDashboard /></DashboardShell></I18nProvider>; }
+export default function DemoPage() { return <I18nProvider locale="en"><DashboardShell workspaceName="Felimattee Studio" profileImage={null} instagramUsername="felimattee" instagramAccountCount={3}><DemoDashboard /></DashboardShell></I18nProvider>; }

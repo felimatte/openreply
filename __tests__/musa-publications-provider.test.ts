@@ -104,6 +104,21 @@ describe("publication provider boundary", () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ media_type: "CAROUSEL", children: ["photo-a", "video-a"], caption: "Caption" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+  it("gives Instagram time to download each picture, without slowing down reads or the publish call", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      fetchMock.mockImplementation(() => Promise.resolve(Response.json({ id: "container-a" })));
+      const photo = { type: "image" as const, url: "https://cdn.example.com/photo.jpg" };
+      await createMetaContainer(meta, "ig-a", { accountId: "account-a", caption: "", format: "story", mediaItems: [photo] });
+      await createMetaCarouselChild(meta, "ig-a", photo);
+      await createMetaCarouselContainer(meta, "ig-a", "Caption", ["photo-a", "photo-b"]);
+      expect(timeout.mock.calls).toEqual([[15_000], [15_000], [15_000]]);
+      timeout.mockClear();
+      await publicationProviderRequest(meta, "/container");
+      await publishMetaContainer(meta, "ig-a", "container-a");
+      expect(timeout.mock.calls).toEqual([[3500], [7000]]);
+    } finally { timeout.mockRestore(); }
+  });
   it("rejects a child ID masquerading as the parent", async () => {
     fetchMock.mockResolvedValue(Response.json({ id: "child-a" }));
     await expect(createMetaCarouselContainer(meta, "ig-a", "Caption", ["child-a", "child-b"]))

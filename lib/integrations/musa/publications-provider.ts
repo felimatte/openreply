@@ -10,15 +10,19 @@ export class MusaProviderError extends Error {
 }
 
 export type FacebookPublicationContext = { provider: "META"; graph: "facebook"; accessToken: string };
-export type PublicationProviderContext = InstagramContext | FacebookPublicationContext;
+export type PublicationProviderContext = Extract<InstagramContext, { provider: "META" }> | FacebookPublicationContext
+  | Pick<Extract<InstagramContext, { provider: "ZERNIO" }>, "provider" | "apiKey">;
 
 function usesFacebook(context: PublicationProviderContext): context is FacebookPublicationContext {
   return context.provider === "META" && "graph" in context;
 }
 
+/** Instagram downloads the picture before it answers, so creating a container takes longer than a read. */
+const CONTAINER_TIMEOUT_MS = 15_000;
+
 export async function publicationProviderRequest(
   context: PublicationProviderContext, path: string,
-  options: { method?: "GET" | "POST"; body?: unknown; idempotencyKey?: string; timeoutMs?: number;
+  options: { method?: "GET" | "POST" | "DELETE"; body?: unknown; idempotencyKey?: string; timeoutMs?: number;
     audioLookup?: "catalog" | "track" } = {},
 ): Promise<unknown> {
   const method = options.method ?? "GET";
@@ -43,6 +47,8 @@ export async function publicationProviderRequest(
   if (!response.ok) {
     if (response.status === 429) throw new MusaProviderError("PROVIDER_RATE_LIMIT", false, true);
     if (response.status === 401 || response.status === 403) throw new MusaProviderError("RECONNECT_REQUIRED");
+    if (response.status === 402) throw new MusaProviderError("PROVIDER_PAYMENT_REQUIRED");
+    if (response.status === 404 && method === "DELETE") throw new MusaProviderError("PROVIDER_NOT_FOUND");
     if (usesFacebook(context)) {
       const meta = z.object({ error: z.object({ code: z.number(), error_subcode: z.number().optional(),
         is_transient: z.boolean().optional() }) }).safeParse(body);
@@ -110,6 +116,7 @@ export async function createMetaContainer(context: PublicationProviderContext, i
     method: "POST",
     body: audio ? new URLSearchParams(Object.entries(body).map(([key, value]) =>
       [key, typeof value === "string" ? value : JSON.stringify(value)])) : body,
+    timeoutMs: CONTAINER_TIMEOUT_MS,
   });
   const parsed = remoteId.safeParse(raw);
   if (!parsed.success) throw new MusaProviderError("PROVIDER_INVALID_RESPONSE", true);
@@ -120,6 +127,7 @@ export async function createMetaCarouselChild(context: InstagramContext, instagr
   const raw = await publicationProviderRequest(context, `/${encodeURIComponent(instagramId)}/media`, {
     method: "POST", body: { is_carousel_item: true, ...(media.type === "video"
       ? { media_type: "VIDEO", video_url: media.url } : { image_url: media.url }) },
+    timeoutMs: CONTAINER_TIMEOUT_MS,
   });
   const parsed = z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/) }).safeParse(raw);
   if (!parsed.success) throw new MusaProviderError("PROVIDER_INVALID_RESPONSE", true);
@@ -128,7 +136,7 @@ export async function createMetaCarouselChild(context: InstagramContext, instagr
 
 export async function createMetaCarouselContainer(context: InstagramContext, instagramId: string, caption: string, children: string[]) {
   const raw = await publicationProviderRequest(context, `/${encodeURIComponent(instagramId)}/media`, {
-    method: "POST", body: { media_type: "CAROUSEL", children, caption },
+    method: "POST", body: { media_type: "CAROUSEL", children, caption }, timeoutMs: CONTAINER_TIMEOUT_MS,
   });
   const parsed = remoteId.safeParse(raw);
   if (!parsed.success || children.includes(parsed.data.id)) throw new MusaProviderError("PROVIDER_INVALID_RESPONSE", true);

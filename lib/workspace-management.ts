@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import type { Prisma } from "@/app/generated/prisma/client";
 import { prisma } from "@/lib/db/client";
 import { getCurrentUserId } from "@/lib/auth";
 import { isEmailAllowedToSignIn } from "@/lib/env";
@@ -63,6 +64,40 @@ export async function createIndependentWorkspace(userId: string, input: unknown)
       data: { name: parsed.data.name, ownerId: userId, members: { create: { userId, role: "OWNER" } } },
       select: { id: true, name: true },
     });
+  });
+}
+
+/** What deleting a workspace would take with it. Each of these cascades. */
+export const workspaceContents = {
+  ownerId: true,
+  musaBusinessId: true,
+  zernioConnection: { select: { workspaceId: true } },
+  contactSync: { select: { workspaceId: true } },
+  _count: {
+    select: {
+      members: true, instagramAccounts: true, automations: true, contacts: true, tags: true, contactFields: true,
+      dmLogs: true, trackedLinks: true, linkClicks: true, flowVersions: true, flowRuns: true, flowAssets: true, musaConnections: true,
+    },
+  },
+} satisfies Prisma.WorkspaceSelect;
+
+export function canDeleteWorkspace(userId: string, workspace: Prisma.WorkspaceGetPayload<{ select: typeof workspaceContents }>) {
+  const { members, ...contents } = workspace._count;
+  return workspace.ownerId === userId
+    && members <= 1
+    && !workspace.musaBusinessId && !workspace.zernioConnection && !workspace.contactSync
+    && Object.values(contents).every((count) => count === 0);
+}
+
+export async function deleteEmptyWorkspace(userId: string, workspaceId: string) {
+  await prisma.$transaction(async (tx) => {
+    // Creating anything inside a workspace needs a key-share lock on this row,
+    // so nothing can be added between the check and the delete.
+    await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
+    const workspace = await tx.workspace.findUnique({ where: { id: workspaceId }, select: workspaceContents });
+    if (!workspace || workspace.ownerId !== userId) throw new WorkspaceManagementError(403, "WORKSPACE_ACCESS_REQUIRED");
+    if (!canDeleteWorkspace(userId, workspace)) throw new WorkspaceManagementError(409, "WORKSPACE_NOT_EMPTY");
+    await tx.workspace.delete({ where: { id: workspaceId } });
   });
 }
 

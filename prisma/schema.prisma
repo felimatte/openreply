@@ -920,6 +920,29 @@ model MusaSchedulerGrant {
   @@index([accountId])
 }
 
+/// Durable Facebook and TikTok receipt, retained after revoking a MUSA connection.
+model MusaSocialPublication {
+  publicationId       String   @id @db.Uuid
+  workspaceId         String
+  connectionId        String
+  accountId           String
+  platform            String
+  targetIdentity      String
+  payloadHash         String
+  status              String   @default("processing")
+  providerPostId      String?
+  providerScheduledAt DateTime?
+  attemptStartedAt    DateTime?
+  nextAttemptAt       DateTime?
+  leaseToken          String?  @db.Uuid
+  leaseUntil          DateTime?
+  mediaId             String?
+  permalink           String?
+  errorCode           String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
 model MusaScheduledReel {
   requestId       String @id @db.Uuid
   automationId    String

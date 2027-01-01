@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({ db: undefined as unknown as import("@/app/gene
 vi.mock("@/lib/db/client", () => ({ get prisma() { return state.db; } }));
 vi.mock("@/lib/auth", () => ({ getCurrentUserId: vi.fn() }));
 vi.mock("@/lib/workspace-selection", () => ({ SELECTED_WORKSPACE_COOKIE: "openreply-workspace" }));
-import { createIndependentWorkspace, WORKSPACE_CREATION_LIMIT } from "@/lib/workspace-management";
+import { createIndependentWorkspace, deleteEmptyWorkspace, WORKSPACE_CREATION_LIMIT } from "@/lib/workspace-management";
 
 const databaseUrl = process.env.MUSA_TEST_DATABASE_URL;
 const ownerId = `qa-workspaces-${randomUUID()}`;
@@ -31,6 +31,33 @@ describe.skipIf(!databaseUrl)("workspace creation against disposable PostgreSQL"
     const workspace = await createIndependentWorkspace(ownerId, { name: "QA client one" });
     expect(await state.db.workspaceMember.findMany({ where: { workspaceId: workspace.id }, select: { userId: true, role: true } })).toEqual([{ userId: ownerId, role: "OWNER" }]);
     expect(await state.db.instagramAccount.count({ where: { workspaceId: workspace.id } })).toBe(0);
+    await state.db.workspace.delete({ where: { id: workspace.id } });
+  });
+
+  it("deletes an empty workspace with its membership and keeps one that is in use", async () => {
+    const [unused, inUse] = await Promise.all(["QA unused", "QA in use"].map((name) => createIndependentWorkspace(ownerId, { name })));
+    await state.db.contact.create({ data: { workspaceId: inUse.id, igAccountId: "qa-account", igsid: `qa-${randomUUID()}` } });
+    await deleteEmptyWorkspace(ownerId, unused.id);
+    expect(await state.db.workspaceMember.count({ where: { workspaceId: unused.id } })).toBe(0);
+    await expect(deleteEmptyWorkspace(ownerId, inUse.id)).rejects.toMatchObject({ status: 409, code: "WORKSPACE_NOT_EMPTY" });
+    await expect(deleteEmptyWorkspace("someone-else", inUse.id)).rejects.toMatchObject({ status: 403 });
+    expect(await state.db.contact.count({ where: { workspaceId: inUse.id } })).toBe(1);
+    await state.db.workspace.delete({ where: { id: inUse.id } });
+  });
+
+  it("waits for an Instagram account that is being connected and then keeps the workspace", async () => {
+    const workspace = await createIndependentWorkspace(ownerId, { name: "QA connecting" });
+    let connected!: () => void;
+    const inserted = new Promise<void>((resolve) => { connected = resolve; });
+    const connection = state.db.$transaction(async (tx) => {
+      await tx.instagramAccount.create({ data: { workspaceId: workspace.id, instagramId: `qa-${randomUUID()}`, username: "qa.connecting", accessToken: "qa" } });
+      connected();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await inserted;
+    await expect(deleteEmptyWorkspace(ownerId, workspace.id)).rejects.toMatchObject({ code: "WORKSPACE_NOT_EMPTY" });
+    await connection;
+    expect(await state.db.instagramAccount.count({ where: { workspaceId: workspace.id } })).toBe(1);
     await state.db.workspace.delete({ where: { id: workspace.id } });
   });
 
