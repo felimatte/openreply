@@ -30,6 +30,7 @@ const vendorKey = "fixture-only-zernio-api-key";
 const otherKey = "fixture-only-other-zernio-key";
 const returnUrl = "https://musa.example.test/api/integrations/social/callback?negocio=cliente&red=facebook";
 const consentUrl = "https://www.facebook.com/v21.0/dialog/oauth?client_id=1";
+const connectionsUrl = "https://api.zernio.com/v2/connections";
 const route = { params: Promise.resolve({ publicationId }) };
 const outgoing = vi.fn<typeof fetch>();
 const facebookPayload = {
@@ -92,6 +93,8 @@ function matches(where: Prisma.MusaSocialPublicationWhereInput) {
 }
 
 async function provider(input: string | URL | Request, init?: RequestInit) {
+  if (String(input) === connectionsUrl)
+    return Response.json({ status: "awaiting_authorization", accountIds: [], authUrl: consentUrl }, { status: 201 });
   const { pathname: path, searchParams } = new URL(String(input));
   if (path === "/api/v1/profiles" && init?.method === "POST") {
     const { externalId } = JSON.parse(String(init.body));
@@ -101,7 +104,6 @@ async function provider(input: string | URL | Request, init?: RequestInit) {
   if (path === "/api/v1/profiles") return Response.json({ profiles });
   if (path === "/api/v1/accounts") return Response.json({ accounts: accounts.filter(item =>
     JSON.stringify(item.profileId).includes(String(searchParams.get("profileId")))) });
-  if (path === "/api/v1/connect/facebook" || path === "/api/v1/connect/tiktok") return Response.json({ authUrl: consentUrl });
   if (path === "/api/v1/accounts/" + facebookId && init?.method === "DELETE") return Response.json({ message: "Disconnected" });
   if (path.endsWith("/health")) {
     const accountId = path.split("/")[4];
@@ -116,6 +118,16 @@ async function provider(input: string | URL | Request, init?: RequestInit) {
 
 function calls(method: string, path: string) {
   return outgoing.mock.calls.filter(([target, options]) => new URL(String(target)).pathname === "/api/v1" + path && options?.method === method);
+}
+
+function connectionRequests() {
+  return outgoing.mock.calls.filter(([target]) => String(target) === connectionsUrl)
+    .map(([, options]) => ({ method: options?.method, ...JSON.parse(String(options?.body)) }));
+}
+
+function answerConnection(body: unknown, status = 201) {
+  outgoing.mockImplementation(async (input, init) => String(input) === connectionsUrl
+    ? Response.json(body, { status }) : provider(input, init));
 }
 
 function upstreamPosts() {
@@ -246,7 +258,7 @@ describe("MUSA social connections, one Zernio profile per client", () => {
     ] });
   });
 
-  it("creates the client's profile once and asks only for permission to publish", async () => {
+  it("creates the client's profile once and asks only to publish and to see the Pages of a portfolio", async () => {
     profiles = [];
     accounts = [];
     const body = { platform: "facebook", businessName: "Cliente de prueba", redirectUrl: returnUrl };
@@ -254,9 +266,8 @@ describe("MUSA social connections, one Zernio profile per client", () => {
     expect(await response.json()).toEqual({ version: 1, authUrl: consentUrl });
     const [[, creation]] = calls("POST", "/profiles");
     expect(JSON.parse(String(creation?.body))).toEqual({ name: "Cliente de prueba (4f8d2a6b)", externalId: client.workspaceId });
-    const [[link]] = calls("GET", "/connect/facebook");
-    expect(Object.fromEntries(new URL(String(link)).searchParams)).toEqual({
-      profileId, redirect_url: returnUrl, scopes: "posting" });
+    expect(connectionRequests()).toEqual([{ method: "POST", platform: "facebook", profileId, redirectUrl: returnUrl,
+      scopes: ["posting", "portfolio"], hostedSelection: true, singleSelection: true }]);
 
     expect((await connect(request("POST", body))).status).toBe(200);
     expect(calls("POST", "/profiles")).toHaveLength(1);
@@ -265,23 +276,22 @@ describe("MUSA social connections, one Zernio profile per client", () => {
   it("uses the profile a simultaneous request created first", async () => {
     profiles = [];
     outgoing.mockImplementation(async (input, init) => {
-      if (init?.method !== "POST") return provider(input, init);
+      if (init?.method !== "POST" || String(input) === connectionsUrl) return provider(input, init);
       profiles.push({ _id: profileId, externalId: client.workspaceId });
       return Response.json({ code: "profile_external_id_conflict" }, { status: 409 });
     });
     const response = await connect(request("POST", { platform: "tiktok", businessName: "Cliente de prueba", redirectUrl: returnUrl }));
     expect(await response.json()).toEqual({ version: 1, authUrl: consentUrl });
+    expect(connectionRequests()).toMatchObject([{ platform: "tiktok", profileId, scopes: ["posting"] }]);
   });
 
   it("renews the connected account instead of adding a second one for the network", async () => {
     await connect(request("POST", { platform: "facebook", businessName: "Cliente de prueba", redirectUrl: returnUrl }));
-    const [[link]] = calls("GET", "/connect/facebook");
-    expect(new URL(String(link)).searchParams.get("reconnectAccountId")).toBe(facebookId);
+    expect(connectionRequests()).toMatchObject([{ platform: "facebook", reconnectAccountId: facebookId }]);
   });
 
   it("needs no consent address when the provider restores the account by itself", async () => {
-    outgoing.mockImplementation(async (input, init) => String(input).includes("/connect/")
-      ? Response.json({ message: "Reconnected", account: { _id: facebookId, platform: "facebook" } }) : provider(input, init));
+    answerConnection({ status: "connected", accountIds: [facebookId] });
     const response = await connect(request("POST", { platform: "facebook", businessName: "Cliente de prueba", redirectUrl: returnUrl }));
     expect(await response.json()).toEqual({ version: 1, authUrl: null });
   });
@@ -292,15 +302,16 @@ describe("MUSA social connections, one Zernio profile per client", () => {
     expect((await connect(request("POST", { ...body, platform: "instagram" }))).status).toBe(400);
     expect(outgoing).not.toHaveBeenCalled();
 
-    outgoing.mockImplementation(async (input, init) => String(input).includes("/connect/")
-      ? Response.json({ reason: "free_tier_exceeded" }, { status: 402 }) : provider(input, init));
+    answerConnection({ error: { code: "payment_required" } }, 402);
     const paid = await connect(request("POST", body));
     expect(paid.status).toBe(402);
     expect((await paid.json()).error.code).toBe("PROVIDER_PAYMENT_REQUIRED");
 
-    outgoing.mockImplementation(async (input, init) => String(input).includes("/connect/")
-      ? Response.json({ authUrl: "javascript:alert(1)" }) : provider(input, init));
-    expect((await connect(request("POST", body))).status).toBe(503);
+    for (const answer of [{ status: "awaiting_authorization", authUrl: "javascript:alert(1)" }, { status: "awaiting_authorization" },
+      { status: "failed", authUrl: consentUrl }]) {
+      answerConnection(answer);
+      expect((await connect(request("POST", body))).status).toBe(503);
+    }
   });
 
   it("disconnects only accounts of the client, and repeating it is harmless", async () => {

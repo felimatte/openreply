@@ -22,12 +22,15 @@ MUSA disconnects and connects the same workspace, its accounts are still there.
 
 - `POST /social/connect` takes `{platform,businessName,redirectUrl}` and returns
   `{authUrl}` for the browser. The first connection creates the client's profile.
-  Zernio hosts the consent and the Page picker, then returns to `redirectUrl`. The
-  request asks only for the `posting` scope. A client has one account per
-  network: when one exists, the link renews it and Zernio refuses a different
-  one. `authUrl` is `null` when Zernio restored the account without asking: read
-  the accounts again. `402` means that Zernio needs a payment method for one more
-  account.
+  Zernio hosts the consent and the Page picker, which takes one Page, then returns
+  to `redirectUrl`. The request asks only for the `posting` scope, plus `portfolio`
+  on Facebook. Without it Facebook leaves out the Pages that belong to a business
+  portfolio; with it, the person also ticks that business in Facebook's dialog.
+  This is the one call to Zernio's v2 API, because v1 has no `portfolio` scope. A
+  client has one account per network: when one exists, the link renews it and
+  Zernio refuses a different one. `authUrl` is `null` when Zernio restored the
+  account without asking: read the accounts again. `402` means that Zernio needs a
+  payment method for one more account.
 - `GET /social/accounts` returns `{connectionId,accounts}`. `connectionId` is the
   client's Zernio profile, `null` before the first connection. Each account has
   its `identity`: the Facebook Page ID or the TikTok user ID that Zernio reports.
