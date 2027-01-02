@@ -43,7 +43,9 @@ const tikTokPayload = { ...facebookPayload, platform: "tiktok", accountId: tikto
   contentPreviewConfirmed: true, expressConsentGiven: true, commercialContentType: "none",
 } };
 const photo = (name: string) => ({ type: "image", url: `https://media.example.test/${name}.jpg` });
-const facebookAccount = { _id: facebookId, platform: "facebook", profileId: { _id: profileId }, username: "fb-user", isActive: true };
+// Zernio joins the person who connected a Page and the Page itself in `platformUserId`.
+const facebookAccount = { _id: facebookId, platform: "facebook", profileId: { _id: profileId },
+  platformUserId: "100000000000000001:page:" + pageId, username: "fb-user", isActive: true };
 const tiktokAccount = { _id: tiktokId, platform: "tiktok", profileId, platformUserId: tiktokUser, username: "cocinando", isActive: true };
 const creator = {
   creator: { canPostMore: true }, privacyLevels: [{ value: "PUBLIC_TO_EVERYONE" }, { value: "MUTUAL_FOLLOW_FRIENDS" },
@@ -248,6 +250,21 @@ describe("MUSA social connections, one Zernio profile per client", () => {
     expect(await (await getAccounts(request())).json()).toEqual({ version: 1, connectionId: profileId, accounts: [
       { id: facebookId, platform: "facebook", identity: pageId, username: "fb-user", canPublish: false },
     ] });
+  });
+
+  it.each([
+    ["an empty username", { username: "", displayName: "Cocinando IA" }, "Cocinando IA"],
+    ["no display name", { username: "cocinando" }, "cocinando"],
+  ])("keeps an account with %s", async (_case, names, username) => {
+    accounts = [{ ...tiktokAccount, ...names }];
+    expect(await (await getAccounts(request())).json()).toMatchObject({ accounts: [{ id: tiktokId, username, canPublish: true }] });
+  });
+
+  it("names the fields of an account it cannot read, without their values", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    accounts = [{ ...facebookAccount, isActive: "private-value" }, { ...tiktokAccount, platform: "instagram", isActive: null }];
+    expect(await (await getAccounts(request())).json()).toEqual({ version: 1, connectionId: profileId, accounts: [] });
+    expect(warn.mock.calls).toEqual([["musa_social_account_unreadable", { platform: "facebook", fields: ["isActive"] }]]);
   });
 
   it("lists a healthy TikTok when Facebook cannot confirm its Page", async () => {

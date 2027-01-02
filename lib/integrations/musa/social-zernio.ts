@@ -6,10 +6,12 @@ import { socialId, socialPlatform, tiktokCommercialContent, tiktokPrivacy, zerni
 import { musaPublicMediaUrl } from "./publications-policy";
 
 const idOrAccount = z.union([zernioId, z.object({ _id: zernioId }).transform(value => value._id)]);
+const accountName = z.string().min(1).max(100).nullish().catch(null);
 const accountItem = z.object({
   _id: zernioId, platform: socialPlatform, profileId: idOrAccount, isActive: z.boolean(),
-  username: z.string().min(1).max(100).nullish(), displayName: z.string().min(1).max(100).nullish(),
-  platformUserId: socialId.nullish(),
+  username: accountName, displayName: accountName,
+  // The TikTok user. On Facebook it joins whoever connected the Page and the Page, as "1:page:2".
+  platformUserId: z.string().nullish(),
 });
 type ProfileAccount = z.infer<typeof accountItem>;
 const accountsResponse = z.object({ accounts: z.array(z.unknown()) });
@@ -72,10 +74,18 @@ async function ensureProfile(caller: SocialCaller, businessName: string) {
   }
 }
 
+/** An account that cannot be read looks like one nobody connected, so it leaves a trace: its field names, never their values. */
+function warnUnreadable(raw: unknown, { issues }: z.ZodError) {
+  const known = z.object({ platform: socialPlatform }).safeParse(raw);
+  if (known.success) console.warn("musa_social_account_unreadable",
+    { platform: known.data.platform, fields: issues.map(issue => issue.path.join(".")) });
+}
+
 async function profileAccounts(caller: SocialCaller, profileId: string) {
   const { accounts } = validated(accountsResponse, await zernio(caller, "/accounts?profileId=" + profileId));
   return accounts.flatMap(raw => {
     const account = accountItem.safeParse(raw);
+    if (!account.success) warnUnreadable(raw, account.error);
     return account.success && account.data.profileId === profileId ? [account.data] : [];
   });
 }
@@ -91,7 +101,7 @@ async function describeAccount(caller: SocialCaller, account: ProfileAccount, pi
   if (health.accountId !== account._id || health.platform !== account.platform)
     throw new MusaProviderError("PROVIDER_ACCOUNT_MISMATCH");
   const facebook = account.platform === "facebook" ? validated(pagesResponse, pagesRaw) : null;
-  const identity = pinned ?? facebook?.selectedPageId ?? account.platformUserId;
+  const identity = pinned ?? (facebook ? facebook.selectedPageId : socialId.safeParse(account.platformUserId).data);
   const page = facebook?.pages.find(item => item.id === identity);
   const username = page?.name ?? account.username ?? account.displayName;
   if (!identity || !username) throw new MusaProviderError("PROVIDER_INVALID_RESPONSE", false, true);

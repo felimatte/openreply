@@ -35,6 +35,9 @@ MUSA disconnects and connects the same workspace, its accounts are still there.
   client's Zernio profile, `null` before the first connection. Each account has
   its `identity`: the Facebook Page ID or the TikTok user ID that Zernio reports.
   MUSA stores that identity and sends it with every publication.
+  The Page ID comes from `/facebook-page`, because on Facebook `platformUserId`
+  joins the person and the Page (`1:page:2`). An account OpenReply cannot read is
+  left out and logged as `musa_social_account_unreadable`, with its field names only.
 - `DELETE /social/accounts/{accountId}` deletes the account in Zernio at once
   (`purge=true`), so it stops counting as a connected account and the client can
   choose another one. Connecting the same Page or user later gives a new account
